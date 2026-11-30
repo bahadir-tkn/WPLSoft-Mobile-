@@ -1321,7 +1321,7 @@ test('Phase 6 Template — DVP-SX2 Analog AD0 Temperature Control (Örnek 8.1): 
 // PHASE 7 TESTS: BETİ Delta PLC Training Set Automatic Wiring Analyzer
 // ============================================================================
 
-test('Phase 7 WiringAnalyzer: Analyzes arbitrary custom Ladder circuit, carries device comments, and wires power like the lab sheets (Şekil 4)', () => {
+test('Wiring follows the BETİ lab panel and lab sheets: S/S and ZP to GROUND, UP to +24V, switches and relays by X/Y name', () => {
   const parsed = parseIlToLadder(
     ['LD X2', 'ANI X0', 'OUT Y3', 'LD X2', 'OUT Y1', 'END'].join('\n'),
     'DVP-SX2',
@@ -1335,81 +1335,127 @@ test('Phase 7 WiringAnalyzer: Analyzes arbitrary custom Ladder circuit, carries 
   );
   assert.equal(parsed.success, true);
 
-  const plan = analyzeProgramWiring(parsed.program!, 'led');
-  assert.deepEqual(
-    plan.usedInputs.map((d) => d.address),
-    ['X0', 'X2']
-  );
-  assert.deepEqual(
-    plan.usedOutputs.map((d) => d.address),
-    ['Y1', 'Y3']
-  );
+  const plan = analyzeProgramWiring(parsed.program!);
+  assert.deepEqual(plan.usedInputs.map((d) => d.address), ['X0', 'X2']);
+  assert.deepEqual(plan.usedOutputs.map((d) => d.address), ['Y1', 'Y3']);
   assert.equal(plan.usedAnalogChannels.length, 0);
 
-  // Föy (Şekil 4): +24V -> anahtar ortağı, GND -> S/S, +24V -> UP, GND -> ZP, +24V -> yük ortağı
-  // + 2 inputs + 2 outputs = 9 wires
-  assert.equal(plan.connections.length, 9);
-  const power = plan.connections.slice(0, 5).map((c) => [c.fromTerminal, c.toTerminal, c.color]);
-  assert.deepEqual(power, [
-    ['+24V DC', 'COM (+)', 'red'],
-    ['GND (0V)', 'S/S', 'blue'],
-    ['+24V DC', 'UP', 'red'],
-    ['GND (0V)', 'ZP', 'blue'],
-    ['+24V DC', 'COM (+)', 'red'],
+  // 3 ortak uç + 2 giriş + 2 çıkış = 7 kablo; panelde olmayan "COM" klemensi kullanılmaz.
+  const rows = plan.connections.map((c) => `${c.fromModule} ${c.fromTerminal} -> ${c.toModule} ${c.toTerminal}`);
+  assert.deepEqual(rows, [
+    'GROUND herhangi bir klemens -> PLC GİRİŞLER S/S',
+    '+24 VOLT DC herhangi bir klemens -> PLC ÇIKIŞLAR UP',
+    'GROUND herhangi bir klemens -> PLC ÇIKIŞLAR ZP',
+    'ANAHTAR / BUTON DEVRESİ X0 -> PLC GİRİŞLER X0',
+    'ANAHTAR / BUTON DEVRESİ X2 -> PLC GİRİŞLER X2',
+    'PLC ÇIKIŞLAR Y1 -> RÖLE DEVRESİ Y1',
+    'PLC ÇIKIŞLAR Y3 -> RÖLE DEVRESİ Y3',
   ]);
-  assert.equal(plan.connections[1].id, 'gnd-plc-ss');
-  assert.equal(plan.connections[4].id, 'pwr-24v-led-com');
-  // S/S hiçbir zaman +24V'a, yük ortağı hiçbir zaman GND'ye bağlanmaz
-  assert.ok(!plan.connections.some((c) => c.toTerminal === 'S/S' && c.fromTerminal.includes('+24V')));
-  assert.ok(!plan.connections.some((c) => c.toTerminal.startsWith('COM') && c.fromTerminal.startsWith('GND')));
-
-  const x0Wire = plan.connections.find((c) => c.id === 'in-X0');
-  assert.ok(x0Wire);
-  assert.equal(x0Wire.color, 'yellow');
-  assert.equal(x0Wire.deviceComment, 'Acil Stop');
-  assert.ok(x0Wire.fromTerminal.includes('Acil Stop'));
-
-  const y3Wire = plan.connections.find((c) => c.id === 'out-Y3');
-  assert.ok(y3Wire);
-  assert.equal(y3Wire.color, 'green');
-  assert.equal(y3Wire.deviceComment, 'Alarm');
-  assert.equal(y3Wire.toPinId, 'led-Y3');
-
-  // Verify sequential 1..N step numbering
-  plan.connections.forEach((c, idx) => {
-    assert.equal(c.stepNumber, idx + 1);
-  });
+  assert.ok(!plan.connections.some((c) => /COM/.test(c.fromTerminal + c.toTerminal)));
+  assert.equal(plan.connections.find((c) => c.id === 'in-X0')?.deviceComment, 'Acil Stop');
+  plan.connections.forEach((c, idx) => assert.equal(c.stepNumber, idx + 1));
 });
 
-test('Phase 7 WiringAnalyzer: Detects SX2 Analog D1110 (AD0) purple wires and supports Relay output target mode', () => {
-  const analogProg = getTemplateById('sx2-analog-temp').buildProgram('DVP-SX2');
-  const plan = analyzeProgramWiring(analogProg, 'relay');
+test('Wiring: Deney 5 and Deney 6 cable lists match the lab panel', () => {
+  const d5 = analyzeProgramWiring(getTemplateById('deney5-dalgic-pompa').buildProgram('DVP-SX2'));
+  assert.deepEqual(
+    d5.connections.map((c) => `${c.fromTerminal}>${c.toModule} ${c.toTerminal}`),
+    [
+      'herhangi bir klemens>PLC GİRİŞLER S/S',
+      'herhangi bir klemens>PLC ÇIKIŞLAR UP',
+      'herhangi bir klemens>PLC ÇIKIŞLAR ZP',
+      'X0>PLC GİRİŞLER X0',
+      'X1>PLC GİRİŞLER X1',
+      'X2>PLC GİRİŞLER X2',
+      'X3>PLC GİRİŞLER X3',
+      'X4>PLC GİRİŞLER X4',
+      'Y1>RÖLE DEVRESİ Y1',
+      'Y2>RÖLE DEVRESİ Y2',
+      'Y3>RÖLE DEVRESİ Y3',
+    ]
+  );
+  const d6 = analyzeProgramWiring(getTemplateById('deney6-su-kopuk').buildProgram('DVP-SX2'));
+  assert.deepEqual(
+    d6.connections.map((c) => `${c.fromTerminal}>${c.toModule} ${c.toTerminal}`),
+    [
+      'herhangi bir klemens>PLC GİRİŞLER S/S',
+      'herhangi bir klemens>PLC ÇIKIŞLAR UP',
+      'herhangi bir klemens>PLC ÇIKIŞLAR ZP',
+      'X0>PLC GİRİŞLER X0',
+      'X1>PLC GİRİŞLER X1',
+      'X2>PLC GİRİŞLER X2',
+      'Y1>RÖLE DEVRESİ Y1',
+      'Y2>RÖLE DEVRESİ Y2',
+    ]
+  );
+  assert.equal(d6.connections[0].fromModule, 'GROUND');
+  assert.equal(d6.connections[1].fromModule, '+24 VOLT DC');
+});
 
-  assert.deepEqual(
-    plan.usedInputs.map((d) => d.address),
-    ['X0', 'X1', 'X2', 'X3', 'X4']
-  );
-  assert.deepEqual(
-    plan.usedOutputs.map((d) => d.address),
-    ['Y0', 'Y1']
-  );
-  assert.deepEqual(
-    plan.usedAnalogChannels.map((d) => d.address),
-    ['D1110']
-  );
+test('Wiring: app cables plus the panel\'s internal links give exactly the nets of föy Şekil 4 (Deney 5) and the Deney 6 I/O list', () => {
+  // Föy Deney 5, Şekil 4 "PLC Bağlantı şeması", çizgi çizgi izlendi:
+  //   +24v (1. klemens) -> UP;  +24v (2. klemens) -> ALT/ORTA/ÜST sensörlerinin ortak üst ucu
+  //   GND -> s/s;  GND -> ZP (UP hattıyla kesişme köprülü, bağlantı yok)
+  //   sensör -> X0..X4;  Y1, Y2, Y3 -> P1, P2, P3 röle bobini; bobinlerin diğer ucu UP hattına (+24V)
+  // Deney 6 föyünde şema yok; yalnız G/Ç listesi var (X0 1 TL, X1 köpük, X2 su; Y1 köpük, Y2 su pompa).
+  // Föy elemanının paneldeki karşılığı:
+  const panelOf = (foy: string): string => {
+    if (foy === 'PSU +24V' || foy === 'SENSÖR ORTAK' || foy === 'BOBİN ORTAK') return '+24V';
+    if (foy === 'PSU GND') return '0V';
+    const sensor = /^SENSÖR (X\d)$/.exec(foy);
+    if (sensor) return `ANAHTAR / BUTON DEVRESİ ${sensor[1]}`;
+    const coil = /^BOBİN (Y\d)$/.exec(foy);
+    if (coil) return `RÖLE DEVRESİ ${coil[1]}`;
+    const plc = /^PLC (S\/S|X\d)$/.exec(foy);
+    if (plc) return `PLC GİRİŞLER ${plc[1]}`;
+    return `PLC ÇIKIŞLAR ${foy.replace('PLC ', '')}`;
+  };
+  const foyNets = (xs: string[], ys: string[]) => [
+    ['PSU +24V', 'PLC UP', 'SENSÖR ORTAK', 'BOBİN ORTAK'],
+    ['PSU GND', 'PLC S/S', 'PLC ZP'],
+    ...xs.map((x) => [`SENSÖR ${x}`, `PLC ${x}`]),
+    ...ys.map((y) => [`PLC ${y}`, `BOBİN ${y}`]),
+  ];
+  const norm = (nets: string[][]) =>
+    nets.map((n) => [...new Set(n)].sort().join(' | ')).sort();
+
+  const appNets = (templateId: Parameters<typeof getTemplateById>[0]) => {
+    const plan = analyzeProgramWiring(getTemplateById(templateId).buildProgram('DVP-SX2'));
+    const parent = new Map<string, string>();
+    const find = (a: string): string => {
+      if (!parent.has(a)) parent.set(a, a);
+      const p = parent.get(a)!;
+      return p === a ? a : find(p);
+    };
+    const node = (module: string, terminal: string) =>
+      module === '+24 VOLT DC' ? '+24V' : module === 'GROUND' ? '0V' : `${module} ${terminal}`;
+    for (const c of plan.connections) {
+      parent.set(find(node(c.fromModule, c.fromTerminal)), find(node(c.toModule, c.toTerminal)));
+    }
+    const groups = new Map<string, string[]>();
+    for (const n of parent.keys()) groups.set(find(n), [...(groups.get(find(n)) ?? []), n]);
+    return [...groups.values()];
+  };
+
+  const expected5 = norm(foyNets(['X0', 'X1', 'X2', 'X3', 'X4'], ['Y1', 'Y2', 'Y3']).map((n) => n.map(panelOf)));
+  assert.deepEqual(norm(appNets('deney5-dalgic-pompa')), expected5);
+  const expected6 = norm(foyNets(['X0', 'X1', 'X2'], ['Y1', 'Y2']).map((n) => n.map(panelOf)));
+  assert.deepEqual(norm(appNets('deney6-su-kopuk')), expected6);
+});
+
+test('Phase 7 WiringAnalyzer: Detects SX2 Analog D1110 (AD0) purple wires', () => {
+  const analogProg = getTemplateById('sx2-analog-temp').buildProgram('DVP-SX2');
+  const plan = analyzeProgramWiring(analogProg);
+
+  assert.deepEqual(plan.usedInputs.map((d) => d.address), ['X0', 'X1', 'X2', 'X3', 'X4']);
+  assert.deepEqual(plan.usedOutputs.map((d) => d.address), ['Y0', 'Y1']);
+  assert.deepEqual(plan.usedAnalogChannels.map((d) => d.address), ['D1110']);
   assert.equal(plan.needsAnalogWiring, true);
 
-  // Relay target: coil common goes to +24V (NPN outputs), green output pins go to relay-*
-  assert.ok(
-    plan.connections.some(
-      (c) => c.id === 'pwr-24v-relay-com' && c.toPinId === 'relay-com' && c.fromTerminal === '+24V DC'
-    )
-  );
   const y0Wire = plan.connections.find((c) => c.id === 'out-Y0');
-  assert.equal(y0Wire?.toPinId, 'relay-Y0');
+  assert.equal(y0Wire?.toPinId, 'rl-Y0');
   assert.equal(y0Wire?.deviceComment, 'Isıtıcı');
 
-  // Purple analog wires V0+ and VI0-
   const vPlus = plan.connections.find((c) => c.id === 'ai-vplus-0');
   const vMinus = plan.connections.find((c) => c.id === 'ai-vminus-0');
   assert.equal(vPlus?.color, 'purple');
@@ -1424,7 +1470,7 @@ test('Phase 7 WiringAnalyzer: Handles ZRST Y0 Y5, flags expansion I/O, and retur
     'DVP-SX2',
     'Zrst_Wiring'
   ).program!;
-  const zrstPlan = analyzeProgramWiring(zrstProg, 'led');
+  const zrstPlan = analyzeProgramWiring(zrstProg);
   assert.deepEqual(
     zrstPlan.usedOutputs.map((d) => d.address),
     ['Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5']
@@ -1436,7 +1482,7 @@ test('Phase 7 WiringAnalyzer: Handles ZRST Y0 Y5, flags expansion I/O, and retur
 
   // Blank program -> 0 wires
   const blank = createBlankProgram('DVP-SX2', 'Bos', 2);
-  const blankPlan = analyzeProgramWiring(blank, 'led');
+  const blankPlan = analyzeProgramWiring(blank);
   assert.equal(blankPlan.connections.length, 0);
   assert.equal(blankPlan.needsInputPower, false);
   assert.equal(blankPlan.needsOutputPower, false);
@@ -1873,13 +1919,13 @@ test('Wiring analyzer respects PLC model limits and exposes modelMismatchWarning
   const parsed = parseIlToLadder(sa2Il, 'DVP-12SA2', 'SA2_Wiring_Test');
   assert.equal(parsed.success, true);
 
-  const plan = analyzeProgramWiring(parsed.program!, 'led');
+  const plan = analyzeProgramWiring(parsed.program!);
   assert.ok(plan.modelMismatchWarning && plan.modelMismatchWarning.includes('DVP-12SA2'));
   assert.ok(plan.hardwareNotice.length > 20);
   assert.ok(plan.expansionDevices.includes('Y4'));
 
   // On DVP-SX2, Y4 is onboard and modelMismatchWarning is absent
-  const sx2Plan = analyzeProgramWiring({ ...parsed.program!, model: 'DVP-SX2' }, 'led');
+  const sx2Plan = analyzeProgramWiring({ ...parsed.program!, model: 'DVP-SX2' });
   assert.equal(sx2Plan.modelMismatchWarning, undefined);
   assert.equal(sx2Plan.expansionDevices.includes('Y4'), false);
 });
