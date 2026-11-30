@@ -1,21 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  Cable,
-  Check,
-  CheckCheck,
-  Cpu,
-  Lightbulb,
-  RotateCcw,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, Cable, Check, CheckCheck, Info, RotateCcw, X } from 'lucide-react';
 import type { LadderProgram } from '../../types/plc';
-import {
-  analyzeProgramWiring,
-  type OutputWiringTarget,
-  type WireColor,
-  type WiringConnection,
-} from '../../core/wiringAnalyzer';
+import { analyzeProgramWiring, type WireColor, type WiringConnection } from '../../core/wiringAnalyzer';
 
 interface WiringDiagramModalProps {
   isOpen: boolean;
@@ -23,262 +9,120 @@ interface WiringDiagramModalProps {
   onClose: () => void;
 }
 
-interface PinCoord {
+interface Pin {
   x: number;
   y: number;
-  label: string;
 }
 
-const WIRE_STYLES: Record<
-  WireColor,
-  { stroke: string; badgeBg: string; badgeText: string; border: string; swatch: string }
-> = {
-  red: {
-    stroke: '#DC2626',
-    badgeBg: 'bg-[#FEF2F2]',
-    badgeText: 'text-[#B91C1C]',
-    border: 'border-[#FCA5A5]',
-    swatch: '#DC2626',
-  },
-  blue: {
-    stroke: '#1D4ED8',
-    badgeBg: 'bg-[#EFF6FF]',
-    badgeText: 'text-[#1D4ED8]',
-    border: 'border-[#93C5FD]',
-    swatch: '#1D4ED8',
-  },
-  yellow: {
-    stroke: '#D97706',
-    badgeBg: 'bg-[#FFFBEB]',
-    badgeText: 'text-[#92400E]',
-    border: 'border-[#FCD34D]',
-    swatch: '#EAB308',
-  },
-  green: {
-    stroke: '#15803D',
-    badgeBg: 'bg-[#F0FDF4]',
-    badgeText: 'text-[#166534]',
-    border: 'border-[#86EFAC]',
-    swatch: '#16A34A',
-  },
-  purple: {
-    stroke: '#7C3AED',
-    badgeBg: 'bg-[#F5F3FF]',
-    badgeText: 'text-[#6D28D9]',
-    border: 'border-[#C4B5FD]',
-    swatch: '#7C3AED',
-  },
+const WIRE_STYLES: Record<WireColor, { stroke: string; swatch: string; text: string }> = {
+  red: { stroke: '#DC2626', swatch: '#DC2626', text: 'text-[#B91C1C]' },
+  blue: { stroke: '#1D4ED8', swatch: '#1D4ED8', text: 'text-[#1D4ED8]' },
+  yellow: { stroke: '#CA8A04', swatch: '#EAB308', text: 'text-[#92400E]' },
+  green: { stroke: '#15803D', swatch: '#16A34A', text: 'text-[#166534]' },
+  purple: { stroke: '#7C3AED', swatch: '#7C3AED', text: 'text-[#6D28D9]' },
 };
 
-const INPUT_NAMES = ['X0', 'X1', 'X2', 'X3', 'X4', 'X5', 'X6', 'X7'] as const;
-const OUTPUT_NAMES = ['Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5'] as const;
+/* ------------------------------------------------------------------------ */
+/* Panel geometrisi — klemens adları paneldeki etiketlerle birebir aynıdır.  */
+/* ------------------------------------------------------------------------ */
 
-/**
- * Fixed physical pin coordinates for the BETİ Delta PLC Training Set SVG (960 x 592).
- */
-function buildPinMap(): Record<string, PinCoord> {
-  const pins: Record<string, PinCoord> = {
-    // Top-Center: +24V DC / GND Common Supply Block (x: 225..451, y: 18..134)
-    'psu-24v-1': { x: 262, y: 112, label: '+24V' },
-    'psu-24v-2': { x: 306, y: 112, label: '+24V' },
-    // psu-24v-1: anahtar ortak ucu, psu-24v-2: UP + röle/LED ortak ucu
-    // psu-gnd-4: analog VI-, psu-gnd-2: ZP, psu-gnd-3: yedek, psu-gnd-1: S/S
-    'psu-gnd-4': { x: 352, y: 112, label: 'GND' },
-    'psu-gnd-2': { x: 378, y: 112, label: 'GND' },
-    'psu-gnd-3': { x: 404, y: 112, label: 'GND' },
-    'psu-gnd-1': { x: 430, y: 112, label: 'GND' },
+const PITCH = 24;
+const PSU_Y = 72;
+const PSU_24_X0 = 300;
+const PSU_GND_X0 = 560;
+const IN_Y = 330;
+const OUT_Y = 474;
+const PLC_X0 = 300;
+const EXT_X0 = 560;
+const SW_X = 818;
+const SW_Y0 = 182; // NA
+const RL_Y = 566;
+const RL_X0 = 792;
+const RL_PITCH = 22;
+const AD_X = 46;
+const AD_Y0 = 486;
 
-    // Top-Center-Right: Signalization LED Module (x: 466..682, y: 18..134)
-    'led-com': { x: 492, y: 112, label: 'COM+' },
+const PLC_IN_LABELS = ['S/S', 'X0', 'X1', 'X2', 'X3', 'X4', 'X5', 'X6', 'X7'];
+const PLC_OUT_LABELS = ['UP', 'ZP', 'Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5', 'NA'];
+const EXT_OUT_LABELS = ['C0', 'Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5', 'Y6', 'Y7'];
+const SW_LABELS = ['NA', 'X7', 'X6', 'X5', 'X4', 'X3', 'X2', 'X1', 'X0'];
+const RL_LABELS = ['Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5', 'Y6', 'Y7', 'NA'];
+const AD_LABELS = ['V0+', 'I0+', 'VI0-', 'V1+', 'I1+', 'VI1-', 'V2+', 'I2+', 'VI2-'];
 
-    // Top-Right: Analog Potentiometer Module 0-10V (x: 702..942, y: 18..142)
-    'pot-v0': { x: 734, y: 126, label: 'AD0' },
-    'pot-v1': { x: 786, y: 126, label: 'AD1' },
-    'pot-v2': { x: 838, y: 126, label: 'AD2' },
-    'pot-v3': { x: 890, y: 126, label: 'AD3' },
-
-    // Mid-Right: Switch / Push-Button Unit X0-X7 (x: 702..942, y: 170..388)
-    'btn-com': { x: 722, y: 206, label: 'COM+' },
-
-    // Bottom-Right: Relay Output Module Y0-Y5 (x: 702..942, y: 406..576)
-    'relay-com': { x: 722, y: 442, label: 'COM+' },
-
-    // Bottom-Left: DVP-20SX2 PLC (x: 28..534, y: 276..546)
-    // Left Analog Terminal Strip
-    'plc-v0p': { x: 44, y: 336, label: 'V0+' },
-    'plc-vi0m': { x: 44, y: 370, label: 'VI0-' },
-    'plc-ag': { x: 44, y: 404, label: 'AG' },
-    'plc-v1p': { x: 44, y: 438, label: 'V1+' },
-    'plc-vi1m': { x: 44, y: 468, label: 'VI1-' },
-    'plc-v2p': { x: 44, y: 496, label: 'V2+' },
-    'plc-vi2m': { x: 44, y: 518, label: 'VI2-' },
-    'plc-v3p': { x: 44, y: 534, label: 'V3+' },
-    'plc-vi3m': { x: 44, y: 548, label: 'VI3-' },
-
-    // Top PLC Input Terminal Strip (S/S, X0..X7)
-    'plc-ss': { x: 114, y: 294, label: 'S/S' },
-
-    // Bottom PLC Output Terminal Strip (UP, ZP, Y0..Y5)
-    'plc-up': { x: 120, y: 528, label: 'UP' },
-    'plc-zp': { x: 164, y: 528, label: 'ZP' },
-  };
-
-  INPUT_NAMES.forEach((name, idx) => {
-    pins[`plc-${name}`] = { x: 164 + idx * 46, y: 294, label: name };
-    // Clean single-column vertical bank so every wire enters from the left edge with zero text crossings
-    pins[`btn-${name}`] = {
-      x: 722,
-      y: 226 + idx * 20,
-      label: name,
-    };
+function buildPins(): Record<string, Pin> {
+  const pins: Record<string, Pin> = {};
+  for (let i = 0; i < 9; i += 1) {
+    pins[`v24-${i}`] = { x: PSU_24_X0 + i * PITCH, y: PSU_Y };
+    pins[`gnd-${i}`] = { x: PSU_GND_X0 + i * PITCH, y: PSU_Y };
+  }
+  PLC_IN_LABELS.forEach((l, i) => {
+    pins[`plcin-${l === 'S/S' ? 'SS' : l}`] = { x: PLC_X0 + i * PITCH, y: IN_Y };
   });
-
-  OUTPUT_NAMES.forEach((name, idx) => {
-    pins[`plc-${name}`] = { x: 216 + idx * 54, y: 528, label: name };
-    pins[`led-${name}`] = { x: 528 + idx * 27, y: 112, label: `L${idx}` };
-    // Clean single-column vertical relay bank
-    pins[`relay-${name}`] = {
-      x: 722,
-      y: 462 + idx * 19,
-      label: `R${idx}`,
-    };
+  PLC_OUT_LABELS.forEach((l, i) => {
+    pins[`plcout-${l}`] = { x: PLC_X0 + i * PITCH, y: OUT_Y };
   });
-
+  SW_LABELS.forEach((l, i) => {
+    pins[`sw-${l}`] = { x: SW_X, y: SW_Y0 + i * PITCH };
+  });
+  RL_LABELS.forEach((l, i) => {
+    pins[`rl-${l}`] = { x: RL_X0 + i * RL_PITCH, y: RL_Y };
+  });
+  AD_LABELS.forEach((l, i) => {
+    pins[`ad-${l}`] = { x: AD_X, y: AD_Y0 + i * 14 };
+  });
+  for (let ch = 0; ch < 4; ch += 1) {
+    pins[`src-plus-${ch}`] = { x: 150, y: 470 + ch * 30 };
+    pins[`src-minus-${ch}`] = { x: 150, y: 482 + ch * 30 };
+  }
   return pins;
 }
 
-const PIN_MAP = buildPinMap();
+const PINS = buildPins();
 
-/**
- * Generates clean, non-overlapping orthogonal Manhattan wire paths between BETİ modules.
- */
-function buildWirePath(conn: WiringConnection): { d: string; labelX: number; labelY: number } {
-  const from = PIN_MAP[conn.fromPinId];
-  const to = PIN_MAP[conn.toPinId];
-  if (!from || !to) {
-    return { d: '', labelX: 0, labelY: 0 };
-  }
+/** Klemens deliği (yeşil klemens bloğundaki kare) */
+const Hole: React.FC<{ x: number; y: number; active?: boolean }> = ({ x, y, active }) => (
+  <rect
+    x={x - 6}
+    y={y - 6}
+    width="12"
+    height="12"
+    rx="1.5"
+    fill={active ? '#FDE68A' : '#14532D'}
+    stroke={active ? '#B45309' : '#052E16'}
+    strokeWidth={active ? 2 : 1}
+  />
+);
 
-  // Red +24V -> Button/Sensor COM (+)
-  if (conn.id === 'pwr-24v-btn-com') {
-    const ductX = 682;
-    const d = `M ${from.x} ${from.y} V 162 H ${ductX} V ${to.y} H ${to.x}`;
-    return { d, labelX: 610, labelY: 162 };
-  }
+const HBlock: React.FC<{ x0: number; y: number; n: number; pitch?: number; faded?: boolean; activeIdx?: Set<number> }> = ({
+  x0,
+  y,
+  n,
+  pitch = PITCH,
+  faded,
+  activeIdx,
+}) => (
+  <g opacity={faded ? 0.45 : 1}>
+    <rect
+      x={x0 - 13}
+      y={y - 12}
+      width={(n - 1) * pitch + 26}
+      height="24"
+      rx="3"
+      fill="#22C55E"
+      stroke="#15803D"
+      strokeWidth="1.2"
+    />
+    {Array.from({ length: n }, (_, i) => (
+      <Hole key={i} x={x0 + i * pitch} y={y} active={activeIdx?.has(i)} />
+    ))}
+  </g>
+);
 
-  // Blue GND -> PLC S/S
-  if (conn.id === 'gnd-plc-ss') {
-    const midY = 170;
-    const d = `M ${from.x} ${from.y} V ${midY} H ${to.x} V ${to.y}`;
-    return { d, labelX: 188, labelY: midY };
-  }
-
-  // Red +24V -> PLC UP (routes through center vertical duct x=554 then bottom duct y=566)
-  if (conn.id === 'pwr-24v-up') {
-    const ductX = 554;
-    const botY = 566;
-    const d = `M ${from.x} ${from.y} V 150 H ${ductX} V ${botY} H ${to.x} V ${to.y}`;
-    return { d, labelX: ductX, labelY: 362 };
-  }
-
-  // Blue GND -> PLC ZP (routes through center vertical duct x=568 then bottom duct y=574)
-  if (conn.id === 'gnd-plc-zp') {
-    const ductX = 568;
-    const botY = 574;
-    const d = `M ${from.x} ${from.y} V 156 H ${ductX} V ${botY} H ${to.x} V ${to.y}`;
-    return { d, labelX: ductX, labelY: 416 };
-  }
-
-  // Red +24V -> LED COM (+)
-  if (conn.id === 'pwr-24v-led-com') {
-    const midY = 140;
-    const d = `M ${from.x} ${from.y} V ${midY} H ${to.x} V ${to.y}`;
-    return { d, labelX: (from.x + to.x) / 2, labelY: midY };
-  }
-
-  // Red +24V -> Relay COM (+)
-  if (conn.id === 'pwr-24v-relay-com') {
-    const ductX = 668;
-    const d = `M ${from.x} ${from.y} V 140 H ${ductX} V ${to.y} H ${to.x}`;
-    return { d, labelX: ductX, labelY: 340 };
-  }
-
-  // Yellow Digital Inputs: Button Xn -> PLC Xn (clean staggered horizontal lanes y=200..263)
-  if (conn.category === 'input' && conn.deviceAddress) {
-    const idx = INPUT_NAMES.indexOf(conn.deviceAddress as (typeof INPUT_NAMES)[number]);
-    const safeIdx = Math.max(0, idx);
-    const laneY = 200 + safeIdx * 9;
-    const exitX = 692 - (safeIdx % 4) * 5;
-    const d = `M ${from.x} ${from.y} H ${exitX} V ${laneY} H ${to.x} V ${to.y}`;
-    return { d, labelX: Math.max(to.x + 14, 332 + safeIdx * 24), labelY: laneY };
-  }
-
-  // Green Digital Outputs: PLC Yn -> LED Module or Relay Module
-  if (conn.category === 'output' && conn.deviceAddress) {
-    const idx = OUTPUT_NAMES.indexOf(conn.deviceAddress as (typeof OUTPUT_NAMES)[number]);
-    const safeIdx = Math.max(0, idx);
-    if (conn.toPinId.startsWith('led-')) {
-      const botY = 554 + safeIdx * 4.5;
-      const ductX = 584 + safeIdx * 12;
-      const topY = 174 - safeIdx * 4;
-      const d = `M ${from.x} ${from.y} V ${botY} H ${ductX} V ${topY} H ${to.x} V ${to.y}`;
-      return { d, labelX: ductX, labelY: 390 - safeIdx * 22 };
-    }
-    // Relay module target
-    const botY = 554 + safeIdx * 4.5;
-    const ductX = 588 + safeIdx * 11;
-    const d = `M ${from.x} ${from.y} V ${botY} H ${ductX} V ${to.y} H ${to.x}`;
-    return { d, labelX: ductX, labelY: to.y };
-  }
-
-  // Purple Analog Vn+ (Potentiometer -> horizontal duct below top modules -> left outer rail -> PLC Vn+)
-  if (conn.id.startsWith('ai-vplus-')) {
-    const ch = Number.parseInt(conn.id.replace('ai-vplus-', ''), 10) || 0;
-    const ductY = 178 + ch * 5;
-    const leftX = 16 + ch * 3;
-    const d = `M ${from.x} ${from.y} V ${ductY} H ${leftX} V ${to.y} H ${to.x}`;
-    return { d, labelX: 50 + ch * 20, labelY: ductY };
-  }
-
-  // Purple Analog VIn- (GND -> horizontal duct below Vn+ -> far-left rail -> PLC VIn-)
-  if (conn.id.startsWith('ai-vminus-')) {
-    const ch = Number.parseInt(conn.id.replace('ai-vminus-', ''), 10) || 0;
-    const ductY = 188 + ch * 5;
-    const leftX = 9 + ch * 3;
-    const d = `M ${from.x} ${from.y} V ${ductY} H ${leftX} V ${to.y} H ${to.x}`;
-    return { d, labelX: 78 + ch * 20, labelY: ductY };
-  }
-
-  const d = `M ${from.x} ${from.y} L ${to.x} ${to.y}`;
-  return { d, labelX: (from.x + to.x) / 2, labelY: (from.y + to.y) / 2 };
-}
-
-export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
-  isOpen,
-  program,
-  onClose,
-}) => {
-  const [outputTarget, setOutputTarget] = useState<OutputWiringTarget>('relay');
+export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, program, onClose }) => {
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
-  const [hoveredWireId, setHoveredWireId] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
 
-  const plan = useMemo(
-    () => analyzeProgramWiring(program, outputTarget),
-    [program, outputTarget]
-  );
-
-  const activeInputSet = useMemo(
-    () => new Set(plan.usedInputs.filter((d) => d.onboard).map((d) => d.address)),
-    [plan.usedInputs]
-  );
-  const activeOutputSet = useMemo(
-    () => new Set(plan.usedOutputs.filter((d) => d.onboard).map((d) => d.address)),
-    [plan.usedOutputs]
-  );
-  const activeAnalogSet = useMemo(
-    () => new Set(plan.usedAnalogChannels.map((d) => d.index)),
-    [plan.usedAnalogChannels]
-  );
+  const plan = useMemo(() => analyzeProgramWiring(program), [program]);
 
   const checkedCount = useMemo(
     () => plan.connections.filter((c) => Boolean(checkedIds[c.id])).length,
@@ -301,27 +145,48 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
 
   const totalCount = plan.connections.length;
   const allChecked = totalCount > 0 && checkedCount === totalCount;
+  const nextConn = plan.connections.find((c) => !checkedIds[c.id]) ?? null;
+  const shownConn: WiringConnection | null =
+    plan.connections.find((c) => c.id === hoveredId) ?? nextConn;
 
-  const toggleWire = (id: string) => {
-    setCheckedIds((prev) => ({
-      ...prev,
-      [id]: !prev[id],
-    }));
-  };
-
+  const toggleWire = (id: string) => setCheckedIds((prev) => ({ ...prev, [id]: !prev[id] }));
   const handleCheckAll = () => {
     const next: Record<string, boolean> = {};
-    for (const c of plan.connections) {
-      next[c.id] = true;
-    }
+    for (const c of plan.connections) next[c.id] = true;
     setCheckedIds(next);
   };
 
-  const handleResetChecks = () => {
-    setCheckedIds({});
+  // Hangi klemense hangi adım numarası düşüyor
+  const badgeByPin = new Map<string, WiringConnection>();
+  for (const c of plan.connections) {
+    badgeByPin.set(c.fromPinId, c);
+    badgeByPin.set(c.toPinId, c);
+  }
+  const usedIdx = (prefix: string, labels: string[], key = (l: string) => l) =>
+    new Set(labels.map((l, i) => (badgeByPin.has(`${prefix}${key(l)}`) ? i : -1)).filter((i) => i >= 0));
+
+  const badgeOffset = (pinId: string): Pin => {
+    if (pinId.startsWith('v24-') || pinId.startsWith('gnd-')) return { x: 0, y: -24 };
+    if (pinId.startsWith('plcin-')) return { x: 0, y: 25 };
+    if (pinId.startsWith('plcout-')) return { x: 0, y: -25 };
+    if (pinId.startsWith('sw-')) return { x: -62, y: 0 };
+    if (pinId.startsWith('rl-')) return { x: 0, y: -24 };
+    if (pinId.startsWith('ad-')) return { x: 26, y: 0 };
+    return { x: -16, y: 0 };
   };
 
-  const commentOf = (addr: string): string | undefined => program.deviceComments?.[addr];
+  const fmtEnd = (module: string, terminal: string) =>
+    terminal === 'herhangi bir klemens' ? (
+      <>
+        <span className="font-bold">{module}</span>{' '}
+        <span className="text-[#64748B] font-normal">(herhangi bir klemens)</span>
+      </>
+    ) : (
+      <>
+        <span className="text-[#475569] font-normal">{module}</span>{' '}
+        <span className="font-bold">{terminal}</span>
+      </>
+    );
 
   return (
     <div
@@ -335,1125 +200,405 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
       }}
     >
       <div className="w-full max-w-[1320px] bg-white border border-[#BFC7D5] sm:rounded shadow-2xl flex flex-col max-h-[94dvh] [@media(max-height:500px)]:max-h-[calc(100dvh-0.5rem)] overflow-hidden">
-        {/* Top Modal Header */}
         <div className="bg-[#0B4EA2] text-white px-4 py-2.5 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 min-w-0">
             <Cable className="w-4 h-4 shrink-0" aria-hidden="true" />
             <h2 id="wiring-modal-title" className="text-sm font-semibold truncate">
-              BETİ Delta PLC Eğitim Seti — İnteraktif Kablolama Şeması
+              Kablolama — BETİ Delta PLC Eğitim Seti
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Kablolama şeması penceresini kapat"
+            aria-label="Kablolama penceresini kapat"
             className="p-1.5 rounded hover:bg-white/15 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Sub-toolbar: Output target toggle + Summary + Progress */}
-        <div className="px-4 py-2 bg-[#F8FAFC] border-b border-[#CBD2DC] flex items-center justify-between gap-3 flex-wrap shrink-0">
-          <div className="flex items-center gap-3 flex-wrap text-xs text-[#334155]">
-            <span className="font-semibold text-[#0F172A]">{plan.projectName}</span>
-            <span aria-hidden="true" className="text-[#94A3B8]">·</span>
-            <span className="font-mono tabular-nums">
-              {plan.usedInputs.length} Giriş · {plan.usedOutputs.length} Çıkış
-              {plan.usedAnalogChannels.length > 0
-                ? ` · ${plan.usedAnalogChannels.length} Analog`
-                : ''}
-            </span>
-            <span aria-hidden="true" className="hidden sm:inline text-[#94A3B8]">·</span>
-            <span className="hidden sm:inline text-[#475569]">
-              Föy bağlantısı: S/S → GND · UP → +24V · ZP → GND
-            </span>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            {/* Output Module Selector: Sinyalizasyon LED vs Röle Çıkışı */}
-            <div
-              role="group"
-              aria-label="Çıkış bağlantı hedefi"
-              className="flex items-center rounded border border-[#CBD2DC] bg-white p-0.5"
-            >
-              <button
-                type="button"
-                data-testid="wiring-target-led"
-                aria-pressed={outputTarget === 'led'}
-                onClick={() => setOutputTarget('led')}
-                className={`h-7 px-2.5 rounded text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
-                  outputTarget === 'led'
-                    ? 'bg-[#0B4EA2] text-white'
-                    : 'text-[#475569] hover:bg-[#F1F5F9]'
-                }`}
-              >
-                <Lightbulb className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Sinyalizasyon LED</span>
-              </button>
-              <button
-                type="button"
-                data-testid="wiring-target-relay"
-                aria-pressed={outputTarget === 'relay'}
-                onClick={() => setOutputTarget('relay')}
-                className={`h-7 px-2.5 rounded text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
-                  outputTarget === 'relay'
-                    ? 'bg-[#0B4EA2] text-white'
-                    : 'text-[#475569] hover:bg-[#F1F5F9]'
-                }`}
-              >
-                <Cpu className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Röle Çıkışı</span>
-              </button>
-            </div>
-          </div>
+        <div className="px-4 py-2 bg-[#F8FAFC] border-b border-[#CBD2DC] flex items-center gap-3 flex-wrap text-xs text-[#334155] shrink-0">
+          <span className="font-semibold text-[#0F172A]">{plan.projectName}</span>
+          <span className="font-mono tabular-nums">
+            {plan.usedInputs.length} giriş · {plan.usedOutputs.length} çıkış
+            {plan.usedAnalogChannels.length > 0 ? ` · ${plan.usedAnalogChannels.length} analog` : ''}
+          </span>
+          <span className="text-[#475569]">Klemens adları paneldeki yazılarla aynıdır.</span>
         </div>
 
-        {/* Main 2-Zone Body: Left Interactive SVG Trainer Panel + Right Interactive Checklist */}
         <div
           data-testid="wiring-modal-scroll-body"
           className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden wpl-scrollbar touch-pan-y bg-[#ECEEF2]"
         >
-          {/* Left Zone: BETİ Delta PLC Training Set Vector Schematic */}
-          <div className="shrink-0 lg:shrink lg:flex-1 lg:min-w-0 flex flex-col p-3 sm:p-4 lg:overflow-y-auto wpl-scrollbar">
-            {/* Color Legend */}
-            <div className="flex items-center justify-between gap-2 flex-wrap mb-2.5 text-[11px] text-[#334155]">
-              <div className="flex items-center gap-3 flex-wrap">
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="w-4 h-1 rounded-full bg-[#DC2626]" aria-hidden="true" />
-                  Kırmızı: +24V (anahtar ortağı, UP, yük ortağı)
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="w-4 h-1 rounded-full bg-[#1D4ED8]" aria-hidden="true" />
-                  Mavi: GND (S/S, ZP)
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="w-4 h-1 rounded-full bg-[#D97706]" aria-hidden="true" />
-                  Sarı: Giriş (X0–X7)
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="w-4 h-1 rounded-full bg-[#15803D]" aria-hidden="true" />
-                  Yeşil: Çıkış (Y0–Y5)
-                </span>
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="w-4 h-1 rounded-full bg-[#7C3AED]" aria-hidden="true" />
-                  Mor: Analog (V0+/VI0-)
-                </span>
-              </div>
-              <span className="text-[#64748B]">
-                Kabloya veya listeye dokunarak &ldquo;Bağlandı ✓&rdquo; işaretleyin
-              </span>
-            </div>
-
+          {/* Sol: panel çizimi ve notlar */}
+          <div className="shrink-0 lg:shrink lg:flex-1 lg:min-w-0 flex flex-col p-3 sm:p-4 gap-2.5 lg:overflow-y-auto wpl-scrollbar">
             {plan.modelMismatchWarning && (
               <div
                 data-testid="wiring-model-mismatch"
-                className="mb-2.5 px-3 py-2 rounded border border-[#F59E0B] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2"
+                className="px-3 py-2 rounded border border-[#F59E0B] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2"
               >
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>{plan.modelMismatchWarning}</span>
               </div>
             )}
-
             {plan.expansionDevices.length > 0 && (
-              <div className="mb-2.5 px-3 py-2 rounded border border-[#F59E0B] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2">
+              <div className="px-3 py-2 rounded border border-[#F59E0B] bg-[#FFFBEB] text-xs text-[#92400E] flex items-start gap-2">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
                 <span>
-                  Bu devrede seçili modelin ({program.model}) dahili klemensleri dışında adresler kullanılıyor:{' '}
-                  <strong className="font-mono">{plan.expansionDevices.join(', ')}</strong>.
+                  <strong className="font-mono">{plan.expansionDevices.join(', ')}</strong> PLC&apos;nin üzerinde
+                  değil, ek modüldedir (paneldeki EK MODÜL klemensleri). Bu liste yalnızca PLC üzerindeki X0–X7 ve
+                  Y0–Y5 için kablo gösterir; ek modül bağlantısını föydeki şemaya göre yapın.
                 </span>
               </div>
             )}
 
-            <div
-              data-testid="wiring-hardware-notice"
-              className="mb-2.5 px-3 py-2 rounded border border-[#CBD2DC] bg-white text-[11px] text-[#334155] leading-relaxed"
-            >
-              <strong className="text-[#0F172A]">Donanım Doğrulama Notu:</strong>{' '}
-              {plan.hardwareNotice}
-            </div>
+            {shownConn && (
+              <div
+                data-testid="wiring-current-step"
+                className="px-3 py-2 rounded border border-[#0B4EA2] bg-[#EEF4FC] text-xs text-[#0F172A] flex items-center gap-2 flex-wrap"
+              >
+                <span
+                  className="w-6 h-6 rounded-full shrink-0 flex items-center justify-center font-mono font-bold text-white"
+                  style={{ backgroundColor: WIRE_STYLES[shownConn.color].stroke }}
+                >
+                  {shownConn.stepNumber}
+                </span>
+                <span className="font-mono">
+                  {fmtEnd(shownConn.fromModule, shownConn.fromTerminal)}{' '}
+                  <span className="text-[#0B4EA2]">→</span> {fmtEnd(shownConn.toModule, shownConn.toTerminal)}
+                </span>
+                <span className="text-[#475569]">(şemada çizili kablo)</span>
+              </div>
+            )}
 
-            {/* Mobile-only horizontal pan hint */}
-            <div className="sm:hidden text-[11px] text-[#475569] mb-1.5 flex items-center justify-between">
-              <span>Şemayı yatay kaydırarak tüm modülleri görebilirsiniz</span>
-              <span className="font-mono text-[#0B4EA2]" aria-hidden="true">↔</span>
-            </div>
-
-            {/* Interactive SVG Board */}
-            <div className="bg-white border border-[#BFC7D5] rounded p-2 sm:p-3 shadow-xs">
+            <div className="bg-white border border-[#BFC7D5] rounded p-2 sm:p-3">
+              <p className="sm:hidden text-[11px] text-[#475569] mb-1.5">Paneli görmek için şemayı yana kaydırın.</p>
               <div data-testid="wiring-svg-scroll-x" className="w-full wpl-scrollbar-x">
                 <svg
-                  viewBox="0 0 960 592"
+                  viewBox="0 0 1000 640"
                   role="img"
-                  aria-label="BETİ Delta DVP-20SX2 PLC Eğitim Seti fiziksel kablolama şeması"
+                  aria-label="BETİ Delta PLC eğitim seti paneli ve takılacak kablolar"
                   data-testid="beti-wiring-svg"
-                  className="w-full min-w-[680px] h-auto select-none block touch-pan-x touch-pan-y"
+                  className="w-full min-w-[720px] h-auto select-none block"
+                  fontFamily="Arial, Helvetica, sans-serif"
                 >
-                  {/* Panel Backdrop */}
-                  <rect
-                    x="2"
-                    y="2"
-                    width="956"
-                    height="588"
-                    rx="8"
-                    fill="#F8FAFC"
-                    stroke="#CBD5E1"
-                    strokeWidth="1.5"
-                  />
+                  <rect x="2" y="2" width="996" height="636" rx="10" fill="#FAFAFA" stroke="#CBD5E1" strokeWidth="1.5" />
 
-                  {/* Top-Left Trainer Nameplate (fits cleanly inside x: 18..210) */}
-                  <rect
-                    x="18"
-                    y="18"
-                    width="192"
-                    height="116"
-                    rx="6"
-                    fill="#FFFFFF"
-                    stroke="#CBD5E1"
-                    strokeWidth="1.2"
-                  />
-                  <rect x="18" y="18" width="192" height="24" rx="5" fill="#0B4EA2" />
-                  <text
-                    x="114"
-                    y="34"
-                    textAnchor="middle"
-                    fill="#FFFFFF"
-                    fontSize="10.5"
-                    fontWeight="700"
-                    fontFamily="sans-serif"
-                  >
-                    BETİ EĞİTİM SETİ
+                  {/* SİNYALİZASYON DEVRESİ (bilgi) */}
+                  <g opacity="0.55">
+                    <rect x="20" y="20" width="230" height="200" rx="4" fill="#FFFFFF" stroke="#334155" />
+                    <text x="135" y="40" textAnchor="middle" fontSize="11" fontWeight="700" fill="#0F172A">
+                      SİNYALİZASYON DEVRESİ
+                    </text>
+                    {[
+                      ['Y1', 150, 60, '#16A34A'],
+                      ['S1', 150, 80, '#EAB308'],
+                      ['K1', 150, 100, '#DC2626'],
+                      ['K2', 172, 122, '#DC2626'],
+                      ['S2', 194, 122, '#EAB308'],
+                      ['Y2', 216, 122, '#16A34A'],
+                      ['K3', 150, 144, '#DC2626'],
+                      ['S3', 150, 164, '#EAB308'],
+                      ['Y3', 150, 184, '#16A34A'],
+                      ['K4', 128, 122, '#DC2626'],
+                      ['S4', 106, 122, '#EAB308'],
+                      ['Y4', 84, 122, '#16A34A'],
+                    ].map(([l, x, y, c]) => (
+                      <g key={String(l)}>
+                        <circle cx={Number(x)} cy={Number(y)} r="6" fill={String(c)} stroke="#334155" />
+                        <text x={Number(x) + 9} y={Number(y) + 3} fontSize="7" fill="#334155">
+                          {l}
+                        </text>
+                      </g>
+                    ))}
+                    <text x="30" y="205" fontSize="8.5" fill="#334155">
+                      K=kırmızı S=sarı Y=yeşil (PLC çıkışı değil)
+                    </text>
+                  </g>
+
+                  {/* +24 VOLT DC ve GROUND */}
+                  <HBlock x0={PSU_24_X0} y={PSU_Y} n={9} activeIdx={usedIdx('v24-', ['0', '1', '2', '3', '4', '5', '6', '7', '8'])} />
+                  <text x={PSU_24_X0 + 4 * PITCH} y={PSU_Y + 34} textAnchor="middle" fontSize="12" fontWeight="700" fill="#0F172A">
+                    +24 VOLT DC
                   </text>
-                  <text
-                    x="28"
-                    y="58"
-                    fill="#334155"
-                    fontSize="9.5"
-                    fontWeight="700"
-                    fontFamily="monospace"
-                  >
-                    DVP-20SX2 · NPN transistör çıkış
-                  </text>
-                  <text x="28" y="76" fill="#0B4EA2" fontSize="9.5" fontWeight="700">
-                    Aktif Devre Özeti
-                  </text>
-                  <text x="28" y="94" fill="#334155" fontSize="9" fontFamily="monospace">
-                    DI: {plan.usedInputs.filter((d) => d.onboard).map((d) => d.address).join(', ') || 'Yok'}
-                  </text>
-                  <text x="28" y="110" fill="#334155" fontSize="9" fontFamily="monospace">
-                    DO: {plan.usedOutputs.filter((d) => d.onboard).map((d) => d.address).join(', ') || 'Yok'}
-                  </text>
-                  <text x="28" y="125" fill="#5B21B6" fontSize="9" fontFamily="monospace">
-                    AI: {plan.usedAnalogChannels.map((d) => `AD${d.index}`).join(', ') || 'Yok'}
+                  <HBlock x0={PSU_GND_X0} y={PSU_Y} n={9} activeIdx={usedIdx('gnd-', ['0', '1', '2', '3', '4', '5', '6', '7', '8'])} />
+                  <text x={PSU_GND_X0 + 4 * PITCH} y={PSU_Y + 34} textAnchor="middle" fontSize="12" fontWeight="700" fill="#0F172A">
+                    GROUND
                   </text>
 
-                  {/* ========================================================== */}
-                  {/* MODULE 1 (TOP-CENTER): +24V DC & GND POWER SUPPLY BLOCK    */}
-                  {/* ========================================================== */}
+                  {/* PLC cihazı (klemensleri panele hazır bağlı) */}
                   <g>
-                    <rect
-                      x="225"
-                      y="18"
-                      width="226"
-                      height="116"
-                      rx="6"
-                      fill="#FFFFFF"
-                      stroke="#94A3B8"
-                      strokeWidth="1.5"
-                    />
-                    <rect x="225" y="18" width="226" height="24" rx="5" fill="#1E293B" />
-                    <text
-                      x="338"
-                      y="34"
-                      textAnchor="middle"
-                      fill="#FFFFFF"
-                      fontSize="10.5"
-                      fontWeight="700"
-                    >
-                      +24V DC / GND BESLEME
+                    <rect x="20" y="246" width="230" height="200" rx="6" fill="#E2E8F0" stroke="#334155" />
+                    <rect x="34" y="262" width="96" height="168" rx="3" fill="#F8FAFC" stroke="#94A3B8" />
+                    <text x="82" y="280" textAnchor="middle" fontSize="11" fontWeight="700" fill="#0F172A">
+                      DVP20SX2
                     </text>
-
-                    {/* +24V Zone */}
-                    <rect
-                      x="237"
-                      y="50"
-                      width="92"
-                      height="74"
-                      rx="4"
-                      fill="#FEF2F2"
-                      stroke="#FCA5A5"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x="283"
-                      y="67"
-                      textAnchor="middle"
-                      fill="#B91C1C"
-                      fontSize="11"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      +24V DC
-                    </text>
-                    <text x="262" y="96" textAnchor="middle" fill="#991B1B" fontSize="8.5" fontFamily="monospace">
-                      COM+
-                    </text>
-                    <text x="306" y="96" textAnchor="middle" fill="#991B1B" fontSize="8.5" fontFamily="monospace">
-                      UP
-                    </text>
-                    {(['psu-24v-1', 'psu-24v-2'] as const).map((pid) => {
-                      const p = PIN_MAP[pid];
-                      const active =
-                        (pid === 'psu-24v-1' && plan.needsInputPower) ||
-                        (pid === 'psu-24v-2' && plan.needsOutputPower);
-                      return (
-                        <circle
-                          key={pid}
-                          cx={p.x}
-                          cy={p.y}
-                          r={active ? 7 : 5.5}
-                          fill={active ? '#DC2626' : '#FECACA'}
-                          stroke="#7F1D1D"
-                          strokeWidth="1.5"
-                        />
-                      );
-                    })}
-
-                    {/* GND Zone */}
-                    <rect
-                      x="338"
-                      y="50"
-                      width="105"
-                      height="74"
-                      rx="4"
-                      fill="#EFF6FF"
-                      stroke="#93C5FD"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x="390"
-                      y="67"
-                      textAnchor="middle"
-                      fill="#1D4ED8"
-                      fontSize="11"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      GND (0V)
-                    </text>
-                    {(['psu-gnd-4', 'psu-gnd-2', 'psu-gnd-3', 'psu-gnd-1'] as const).map(
-                      (pid) => {
-                        const p = PIN_MAP[pid];
-                        const active =
-                          (pid === 'psu-gnd-1' && plan.needsInputPower) ||
-                          (pid === 'psu-gnd-2' && plan.needsOutputPower) ||
-                          (pid === 'psu-gnd-4' && plan.needsAnalogWiring);
-                        return (
-                          <g key={pid}>
-                            <text
-                              x={p.x}
-                              y="96"
-                              textAnchor="middle"
-                              fill="#1E40AF"
-                              fontSize="7.5"
-                              fontFamily="monospace"
-                            >
-                              0V
-                            </text>
-                            <circle
-                              cx={p.x}
-                              cy={p.y}
-                              r={active ? 6.5 : 5}
-                              fill={active ? '#1D4ED8' : '#BFDBFE'}
-                              stroke="#1E3A8A"
-                              strokeWidth="1.5"
-                            />
-                          </g>
-                        );
-                      }
-                    )}
+                    <text x="50" y="300" fontSize="8" fill="#334155">IN</text>
+                    <text x="96" y="300" fontSize="8" fill="#334155">OUT</text>
+                    {Array.from({ length: 8 }, (_, i) => (
+                      <g key={`in-led-${i}`}>
+                        <circle cx="50" cy={312 + i * 13} r="3.2" fill={badgeByPin.has(`plcin-X${i}`) ? '#F59E0B' : '#CBD5E1'} />
+                        <text x="58" y={315 + i * 13} fontSize="7" fill="#334155">{i}</text>
+                      </g>
+                    ))}
+                    {Array.from({ length: 6 }, (_, i) => (
+                      <g key={`out-led-${i}`}>
+                        <circle cx="98" cy={312 + i * 13} r="3.2" fill={badgeByPin.has(`plcout-Y${i}`) ? '#22C55E' : '#CBD5E1'} />
+                        <text x="106" y={315 + i * 13} fontSize="7" fill="#334155">{i}</text>
+                      </g>
+                    ))}
+                    <text x="140" y="290" fontSize="8.5" fill="#334155">PLC&apos;nin klemensleri</text>
+                    <text x="140" y="302" fontSize="8.5" fill="#334155">panele hazır bağlı</text>
+                    <text x="140" y="314" fontSize="8.5" fill="#334155">(sarı/mavi/yeşil).</text>
+                    <text x="140" y="332" fontSize="8.5" fontWeight="700" fill="#0F172A">Kabloları paneldeki</text>
+                    <text x="140" y="344" fontSize="8.5" fontWeight="700" fill="#0F172A">PLC GİRİŞLER ve</text>
+                    <text x="140" y="356" fontSize="8.5" fontWeight="700" fill="#0F172A">ÇIKIŞLAR klemens-</text>
+                    <text x="140" y="368" fontSize="8.5" fontWeight="700" fill="#0F172A">lerine takın.</text>
                   </g>
 
-                  {/* ========================================================== */}
-                  {/* MODULE 2 (TOP-CENTER-RIGHT): SIGNALIZATION LED MODULE      */}
-                  {/* ========================================================== */}
-                  <g opacity={outputTarget === 'led' || !plan.needsOutputPower ? 1 : 0.45}>
-                    <rect
-                      x="466"
-                      y="18"
-                      width="216"
-                      height="116"
-                      rx="6"
-                      fill="#FFFFFF"
-                      stroke={outputTarget === 'led' && plan.needsOutputPower ? '#15803D' : '#94A3B8'}
-                      strokeWidth={outputTarget === 'led' && plan.needsOutputPower ? '2' : '1.5'}
-                    />
-                    <rect x="466" y="18" width="216" height="24" rx="5" fill="#0B4EA2" />
-                    <text
-                      x="574"
-                      y="34"
-                      textAnchor="middle"
-                      fill="#FFFFFF"
-                      fontSize="10.5"
-                      fontWeight="700"
-                    >
-                      SİNYALİZASYON LED (L0–L5)
-                    </text>
-
-                    {/* COM(+) pin: NPN çıkışlarda yükün ortak ucu +24V */}
-                    <text x="492" y="96" textAnchor="middle" fill="#B91C1C" fontSize="8" fontFamily="monospace">
-                      COM+
-                    </text>
-                    <circle
-                      cx={PIN_MAP['led-com'].x}
-                      cy={PIN_MAP['led-com'].y}
-                      r={outputTarget === 'led' && plan.needsOutputPower ? 6.5 : 5}
-                      fill={outputTarget === 'led' && plan.needsOutputPower ? '#DC2626' : '#E2E8F0'}
-                      stroke="#7F1D1D"
-                      strokeWidth="1.5"
-                    />
-
-                    {/* L0..L5 LED Lamps */}
-                    {OUTPUT_NAMES.map((yAddr, idx) => {
-                      const p = PIN_MAP[`led-${yAddr}`];
-                      const used = outputTarget === 'led' && activeOutputSet.has(yAddr);
-                      const checked = Boolean(checkedIds[`out-${yAddr}`]);
-                      return (
-                        <g key={yAddr}>
-                          <circle
-                            cx={p.x}
-                            cy="68"
-                            r="8.5"
-                            fill={checked ? '#00C853' : used ? '#BBF7D0' : '#F1F5F9'}
-                            stroke={used ? '#15803D' : '#CBD5E1'}
-                            strokeWidth="1.8"
-                          />
-                          <text
-                            x={p.x}
-                            y="92"
-                            textAnchor="middle"
-                            fill={used ? '#0F172A' : '#94A3B8'}
-                            fontSize="8.5"
-                            fontWeight={used ? '700' : '400'}
-                            fontFamily="monospace"
-                          >
-                            L{idx}
-                          </text>
-                          <circle
-                            cx={p.x}
-                            cy={p.y}
-                            r={used ? 6 : 4.5}
-                            fill={used ? '#16A34A' : '#E2E8F0'}
-                            stroke={used ? '#14532D' : '#94A3B8'}
-                            strokeWidth="1.5"
-                          />
-                        </g>
-                      );
-                    })}
-                  </g>
-
-                  {/* ========================================================== */}
-                  {/* MODULE 3 (TOP-RIGHT): ANALOG POTENTIOMETER MODULE (0-10V)  */}
-                  {/* ========================================================== */}
-                  <g opacity={plan.needsAnalogWiring ? 1 : 0.45}>
-                    <rect
-                      x="702"
-                      y="18"
-                      width="240"
-                      height="124"
-                      rx="6"
-                      fill="#FFFFFF"
-                      stroke={plan.needsAnalogWiring ? '#7C3AED' : '#94A3B8'}
-                      strokeWidth={plan.needsAnalogWiring ? '2' : '1.5'}
-                    />
-                    <rect x="702" y="18" width="240" height="24" rx="5" fill="#5B21B6" />
-                    <text
-                      x="822"
-                      y="34"
-                      textAnchor="middle"
-                      fill="#FFFFFF"
-                      fontSize="10.5"
-                      fontWeight="700"
-                    >
-                      ANALOG POTANSİYOMETRE (0–10V)
-                    </text>
-
-                    {[0, 1, 2, 3].map((ch) => {
-                      const p = PIN_MAP[`pot-v${ch}`];
-                      const active = activeAnalogSet.has(ch);
-                      return (
-                        <g key={ch}>
-                          {/* Rotary Pot Dial */}
-                          <circle
-                            cx={p.x}
-                            cy="72"
-                            r="15"
-                            fill={active ? '#F5F3FF' : '#F8FAFC'}
-                            stroke={active ? '#7C3AED' : '#CBD5E1'}
-                            strokeWidth={active ? '2' : '1.2'}
-                          />
-                          <line
-                            x1={p.x}
-                            y1="72"
-                            x2={p.x + 7}
-                            y2="63"
-                            stroke={active ? '#5B21B6' : '#94A3B8'}
-                            strokeWidth="2.2"
-                            strokeLinecap="round"
-                          />
-                          <text
-                            x={p.x}
-                            y="102"
-                            textAnchor="middle"
-                            fill={active ? '#5B21B6' : '#94A3B8'}
-                            fontSize="9"
-                            fontWeight={active ? '700' : '400'}
-                            fontFamily="monospace"
-                          >
-                            AD{ch}
-                          </text>
-                          <circle
-                            cx={p.x}
-                            cy={p.y}
-                            r={active ? 6.5 : 4.5}
-                            fill={active ? '#7C3AED' : '#E2E8F0'}
-                            stroke={active ? '#4C1D95' : '#94A3B8'}
-                            strokeWidth="1.5"
-                          />
-                        </g>
-                      );
-                    })}
-                  </g>
-
-                  {/* ========================================================== */}
-                  {/* MODULE 4 (MID-RIGHT): SWITCH / BUTTON UNIT (X0–X7)         */}
-                  {/* ========================================================== */}
-                  <g opacity={plan.needsInputPower ? 1 : 0.55}>
-                    <rect
-                      x="702"
-                      y="170"
-                      width="240"
-                      height="218"
-                      rx="6"
-                      fill="#FFFFFF"
-                      stroke={plan.needsInputPower ? '#D97706' : '#94A3B8'}
-                      strokeWidth={plan.needsInputPower ? '2' : '1.5'}
-                    />
-                    <rect x="702" y="170" width="240" height="22" rx="5" fill="#334155" />
-                    <text
-                      x="822"
-                      y="185"
-                      textAnchor="middle"
-                      fill="#FFFFFF"
-                      fontSize="10"
-                      fontWeight="700"
-                    >
-                      ANAHTAR / BUTON ÜNİTESİ (X0–X7)
-                    </text>
-
-                    {/* COM(+) terminal: anahtarların ortak ucu +24V */}
-                    <circle
-                      cx={PIN_MAP['btn-com'].x}
-                      cy={PIN_MAP['btn-com'].y}
-                      r={plan.needsInputPower ? 6 : 4.5}
-                      fill={plan.needsInputPower ? '#DC2626' : '#E2E8F0'}
-                      stroke="#7F1D1D"
-                      strokeWidth="1.5"
-                    />
-                    <text
-                      x="736"
-                      y="209"
-                      fill="#B91C1C"
-                      fontSize="9"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      COM (+) → +24V Ortak
-                    </text>
-
-                    {/* X0..X7 buttons in clean single column (all pins on left edge) */}
-                    {INPUT_NAMES.map((xAddr) => {
-                      const p = PIN_MAP[`btn-${xAddr}`];
-                      const used = activeInputSet.has(xAddr);
-                      const checked = Boolean(checkedIds[`in-${xAddr}`]);
-                      const cmt = commentOf(xAddr);
-                      return (
-                        <g key={xAddr}>
-                          <rect
-                            x="712"
-                            y={p.y - 8.5}
-                            width="220"
-                            height="17"
-                            rx="3"
-                            fill={checked ? '#FEF3C7' : used ? '#FFFBEB' : '#F8FAFC'}
-                            stroke={used ? '#D97706' : '#E2E8F0'}
-                            strokeWidth={used ? '1.3' : '0.9'}
-                          />
-                          <circle
-                            cx={p.x}
-                            cy={p.y}
-                            r={used ? 5 : 3.8}
-                            fill={used ? '#EAB308' : '#CBD5E1'}
-                            stroke={used ? '#92400E' : '#94A3B8'}
-                            strokeWidth="1.4"
-                          />
-                          <text
-                            x="734"
-                            y={p.y + 3}
-                            fill={used ? '#0F172A' : '#94A3B8'}
-                            fontSize="9"
-                            fontWeight={used ? '700' : '400'}
-                            fontFamily="monospace"
-                          >
-                            {xAddr}
-                            {cmt ? ` · ${cmt.slice(0, 22)}` : ''}
-                          </text>
-                        </g>
-                      );
-                    })}
-                  </g>
-
-                  {/* ========================================================== */}
-                  {/* MODULE 5 (BOTTOM-RIGHT): RELAY OUTPUT MODULE (Y0–Y5)       */}
-                  {/* ========================================================== */}
-                  <g opacity={outputTarget === 'relay' || !plan.needsOutputPower ? 1 : 0.45}>
-                    <rect
-                      x="702"
-                      y="406"
-                      width="240"
-                      height="170"
-                      rx="6"
-                      fill="#FFFFFF"
-                      stroke={outputTarget === 'relay' && plan.needsOutputPower ? '#15803D' : '#94A3B8'}
-                      strokeWidth={outputTarget === 'relay' && plan.needsOutputPower ? '2' : '1.5'}
-                    />
-                    <rect x="702" y="406" width="240" height="22" rx="5" fill="#1E293B" />
-                    <text
-                      x="822"
-                      y="421"
-                      textAnchor="middle"
-                      fill="#FFFFFF"
-                      fontSize="10"
-                      fontWeight="700"
-                    >
-                      RÖLE ÇIKIŞ DEVRESİ (Y0–Y5)
-                    </text>
-
-                    {/* COM(+) pin: röle bobinlerinin ortak ucu +24V (UP hattı) */}
-                    <circle
-                      cx={PIN_MAP['relay-com'].x}
-                      cy={PIN_MAP['relay-com'].y}
-                      r={outputTarget === 'relay' && plan.needsOutputPower ? 6 : 4.5}
-                      fill={outputTarget === 'relay' && plan.needsOutputPower ? '#DC2626' : '#E2E8F0'}
-                      stroke="#7F1D1D"
-                      strokeWidth="1.5"
-                    />
-                    <text
-                      x="736"
-                      y="445"
-                      fill="#B91C1C"
-                      fontSize="9"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      COM (+) → +24V Ortak
-                    </text>
-
-                    {/* R0..R5 relays in clean single column (all pins on left edge) */}
-                    {OUTPUT_NAMES.map((yAddr, idx) => {
-                      const p = PIN_MAP[`relay-${yAddr}`];
-                      const used = outputTarget === 'relay' && activeOutputSet.has(yAddr);
-                      const checked = Boolean(checkedIds[`out-${yAddr}`]);
-                      const cmt = commentOf(yAddr);
-                      return (
-                        <g key={yAddr}>
-                          <rect
-                            x="712"
-                            y={p.y - 8}
-                            width="220"
-                            height="16"
-                            rx="3"
-                            fill={checked ? '#DCFCE7' : used ? '#F0FDF4' : '#F8FAFC'}
-                            stroke={used ? '#16A34A' : '#E2E8F0'}
-                            strokeWidth={used ? '1.3' : '0.9'}
-                          />
-                          <circle
-                            cx={p.x}
-                            cy={p.y}
-                            r={used ? 5 : 3.8}
-                            fill={used ? '#16A34A' : '#CBD5E1'}
-                            stroke={used ? '#14532D' : '#94A3B8'}
-                            strokeWidth="1.4"
-                          />
-                          <text
-                            x="734"
-                            y={p.y + 3}
-                            fill={used ? '#0F172A' : '#94A3B8'}
-                            fontSize="9"
-                            fontWeight={used ? '700' : '400'}
-                            fontFamily="monospace"
-                          >
-                            R{idx} ({yAddr}){cmt ? ` · ${cmt.slice(0, 17)}` : ''}
-                          </text>
-                        </g>
-                      );
-                    })}
-                  </g>
-
-                  {/* ========================================================== */}
-                  {/* MODULE 6 (BOTTOM-LEFT): DVP-20SX2 PLC ENCLOSURE            */}
-                  {/* ========================================================== */}
-                  <g>
-                    {/* Main PLC Chassis */}
-                    <rect
-                      x="24"
-                      y="274"
-                      width="510"
-                      height="270"
-                      rx="8"
-                      fill="#E5E7EB"
-                      stroke="#475569"
-                      strokeWidth="2"
-                    />
-                    {/* Left Analog Module Strip (V0+ / VI0- / AG) */}
-                    <rect
-                      x="28"
-                      y="280"
-                      width="56"
-                      height="258"
-                      rx="5"
-                      fill={plan.needsAnalogWiring ? '#F5F3FF' : '#F1F5F9'}
-                      stroke={plan.needsAnalogWiring ? '#7C3AED' : '#94A3B8'}
-                      strokeWidth="1.5"
-                    />
-                    <text
-                      x="56"
-                      y="296"
-                      textAnchor="middle"
-                      fill="#5B21B6"
-                      fontSize="8.5"
-                      fontWeight="700"
-                      fontFamily="monospace"
-                    >
-                      ANALOG
-                    </text>
-                    <text
-                      x="56"
-                      y="307"
-                      textAnchor="middle"
-                      fill="#64748B"
-                      fontSize="7.5"
-                      fontFamily="monospace"
-                    >
-                      AD0–AD3
-                    </text>
-
-                    {/* Primary Analog Pins (V0+, VI0-, AG, plus any active AD1-AD3) */}
-                    {(
-                      [
-                        { id: 'plc-v0p', label: 'V0+', active: activeAnalogSet.has(0) },
-                        { id: 'plc-vi0m', label: 'VI0-', active: activeAnalogSet.has(0) },
-                        { id: 'plc-ag', label: 'AG', active: plan.needsAnalogWiring },
-                        ...(activeAnalogSet.has(1)
-                          ? [
-                              { id: 'plc-v1p', label: 'V1+', active: true },
-                              { id: 'plc-vi1m', label: 'VI1-', active: true },
-                            ]
-                          : []),
-                        ...(activeAnalogSet.has(2)
-                          ? [
-                              { id: 'plc-v2p', label: 'V2+', active: true },
-                              { id: 'plc-vi2m', label: 'VI2-', active: true },
-                            ]
-                          : []),
-                        ...(activeAnalogSet.has(3)
-                          ? [
-                              { id: 'plc-v3p', label: 'V3+', active: true },
-                              { id: 'plc-vi3m', label: 'VI3-', active: true },
-                            ]
-                          : []),
-                      ] as const
-                    ).map((ap) => {
-                      const coord = PIN_MAP[ap.id];
-                      return (
-                        <g key={ap.id}>
-                          <circle
-                            cx={coord.x}
-                            cy={coord.y}
-                            r={ap.active ? 6 : 4.5}
-                            fill={ap.active ? '#7C3AED' : '#CBD5E1'}
-                            stroke={ap.active ? '#4C1D95' : '#64748B'}
-                            strokeWidth="1.4"
-                          />
-                          <text
-                            x={coord.x + 10}
-                            y={coord.y + 3.5}
-                            fill={ap.active ? '#4C1D95' : '#64748B'}
-                            fontSize="8.5"
-                            fontWeight={ap.active ? '700' : '400'}
-                            fontFamily="monospace"
-                          >
-                            {ap.label}
-                          </text>
-                        </g>
-                      );
-                    })}
-
-                    {/* Top PLC Input Terminal Block (S/S, X0–X7) */}
-                    <rect
-                      x="92"
-                      y="280"
-                      width="434"
-                      height="42"
-                      rx="4"
-                      fill="#1E293B"
-                    />
+                  {/* A/D (yalnız analog kullanılınca) */}
+                  {plan.needsAnalogWiring && (
                     <g>
-                      <circle
-                        cx={PIN_MAP['plc-ss'].x}
-                        cy={PIN_MAP['plc-ss'].y}
-                        r={plan.needsInputPower ? 6.5 : 5}
-                        fill={plan.needsInputPower ? '#1D4ED8' : '#64748B'}
-                        stroke="#FFFFFF"
-                        strokeWidth="1.4"
-                      />
-                      <text
-                        x={PIN_MAP['plc-ss'].x}
-                        y="314"
-                        textAnchor="middle"
-                        fill="#93C5FD"
-                        fontSize="9.5"
-                        fontWeight="700"
-                        fontFamily="monospace"
-                      >
-                        S/S
+                      <rect x={AD_X - 12} y={AD_Y0 - 12} width="24" height={8 * 14 + 24} rx="3" fill="#22C55E" stroke="#15803D" />
+                      {AD_LABELS.map((l, i) => (
+                        <g key={l}>
+                          <Hole x={AD_X} y={AD_Y0 + i * 14} active={badgeByPin.has(`ad-${l}`)} />
+                          <text x={AD_X - 16} y={AD_Y0 + i * 14 + 3} textAnchor="end" fontSize="7.5" fill="#0F172A">
+                            {l}
+                          </text>
+                        </g>
+                      ))}
+                      <text x={AD_X} y={AD_Y0 + 8 * 14 + 26} textAnchor="middle" fontSize="9" fontWeight="700" fill="#0F172A">
+                        A/D
                       </text>
                     </g>
-                    {INPUT_NAMES.map((xAddr) => {
-                      const p = PIN_MAP[`plc-${xAddr}`];
-                      const used = activeInputSet.has(xAddr);
-                      return (
-                        <g key={xAddr}>
-                          <circle
-                            cx={p.x}
-                            cy={p.y}
-                            r={used ? 6.5 : 4.8}
-                            fill={used ? '#EAB308' : '#64748B'}
-                            stroke="#FFFFFF"
-                            strokeWidth="1.4"
-                          />
-                          <text
-                            x={p.x}
-                            y="314"
-                            textAnchor="middle"
-                            fill={used ? '#FDE047' : '#94A3B8'}
-                            fontSize="9.5"
-                            fontWeight={used ? '700' : '400'}
-                            fontFamily="monospace"
-                          >
-                            {xAddr}
-                          </text>
-                        </g>
-                      );
-                    })}
+                  )}
 
-                    {/* PLC Center Faceplate */}
-                    <rect
-                      x="92"
-                      y="330"
-                      width="434"
-                      height="160"
-                      rx="5"
-                      fill="#FFFFFF"
-                      stroke="#94A3B8"
-                      strokeWidth="1.2"
-                    />
-                    <rect x="92" y="330" width="434" height="32" rx="4" fill="#0B4EA2" />
-                    <text
-                      x="110"
-                      y="350"
-                      fill="#FFFFFF"
-                      fontSize="13"
-                      fontWeight="700"
-                      fontFamily="sans-serif"
-                    >
-                      DELTA DVP-20SX2
+                  {/* PLC GİRİŞLER / ÇIKIŞLAR */}
+                  {PLC_IN_LABELS.map((l, i) => (
+                    <text key={l} x={PLC_X0 + i * PITCH} y={IN_Y - 18} textAnchor="middle" fontSize="9" fontWeight="700" fill="#0F172A">
+                      {l}
                     </text>
-                    <text
-                      x="512"
-                      y="350"
-                      textAnchor="end"
-                      fill="#BFDBFE"
-                      fontSize="10"
-                      fontFamily="monospace"
-                    >
-                      8 DI · 6 DO · 4 AI · 2 AO
+                  ))}
+                  <HBlock x0={PLC_X0} y={IN_Y} n={9} activeIdx={usedIdx('plcin-', PLC_IN_LABELS, (l) => (l === 'S/S' ? 'SS' : l))} />
+                  <text x={PLC_X0 + 4 * PITCH} y={IN_Y + 50} textAnchor="middle" fontSize="11" fontWeight="700" fill="#0F172A">
+                    GİRİŞLER
+                  </text>
+                  <text x={PLC_X0 + 4 * PITCH} y={IN_Y + 76} textAnchor="middle" fontSize="15" fontWeight="700" fill="#0F172A">
+                    PLC
+                  </text>
+                  <text x={PLC_X0 + 4 * PITCH} y={OUT_Y - 40} textAnchor="middle" fontSize="11" fontWeight="700" fill="#0F172A">
+                    ÇIKIŞLAR
+                  </text>
+                  <HBlock x0={PLC_X0} y={OUT_Y} n={9} activeIdx={usedIdx('plcout-', PLC_OUT_LABELS)} />
+                  {PLC_OUT_LABELS.map((l, i) => (
+                    <text key={l} x={PLC_X0 + i * PITCH} y={OUT_Y + 26} textAnchor="middle" fontSize="9" fontWeight="700" fill="#0F172A">
+                      {l}
                     </text>
+                  ))}
 
-                    {/* Faceplate I/O Status Labels */}
-                    <text x="110" y="384" fill="#334155" fontSize="10" fontWeight="700" fontFamily="monospace">
-                      GİRİŞLER (S/S = GND · anahtar +24V verir)
-                    </text>
-                    <g>
-                      {INPUT_NAMES.map((xAddr, idx) => {
-                        const used = activeInputSet.has(xAddr);
-                        return (
-                          <g key={`fp-${xAddr}`}>
-                            <rect
-                              x={110 + idx * 50}
-                              y="392"
-                              width="42"
-                              height="22"
-                              rx="3"
-                              fill={used ? '#FEF3C7' : '#F8FAFC'}
-                              stroke={used ? '#D97706' : '#E2E8F0'}
-                            />
-                            <text
-                              x={131 + idx * 50}
-                              y="406"
-                              textAnchor="middle"
-                              fill={used ? '#92400E' : '#94A3B8'}
-                              fontSize="9.5"
-                              fontWeight={used ? '700' : '400'}
-                              fontFamily="monospace"
-                            >
-                              {xAddr}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </g>
-
-                    <text x="110" y="438" fill="#334155" fontSize="10" fontWeight="700" fontFamily="monospace">
-                      ÇIKIŞLAR (UP = +24V · ZP = GND)
-                    </text>
-                    <g>
-                      {OUTPUT_NAMES.map((yAddr, idx) => {
-                        const used = activeOutputSet.has(yAddr);
-                        return (
-                          <g key={`fp-${yAddr}`}>
-                            <rect
-                              x={110 + idx * 58}
-                              y="446"
-                              width="50"
-                              height="24"
-                              rx="3"
-                              fill={used ? '#DCFCE7' : '#F8FAFC'}
-                              stroke={used ? '#16A34A' : '#E2E8F0'}
-                            />
-                            <text
-                              x={135 + idx * 58}
-                              y="461"
-                              textAnchor="middle"
-                              fill={used ? '#166534' : '#94A3B8'}
-                              fontSize="9.5"
-                              fontWeight={used ? '700' : '400'}
-                              fontFamily="monospace"
-                            >
-                              {yAddr}
-                            </text>
-                          </g>
-                        );
-                      })}
-                    </g>
-
-                    {/* Bottom PLC Output Terminal Block (UP, ZP, Y0–Y5) */}
-                    <rect
-                      x="92"
-                      y="498"
-                      width="434"
-                      height="40"
-                      rx="4"
-                      fill="#1E293B"
-                    />
-                    <g>
-                      <text
-                        x={PIN_MAP['plc-up'].x}
-                        y="512"
-                        textAnchor="middle"
-                        fill="#FCA5A5"
-                        fontSize="9.5"
-                        fontWeight="700"
-                        fontFamily="monospace"
-                      >
-                        UP
+                  {/* EK MODÜL (bu deneylerde kullanılmaz) */}
+                  <g opacity="0.45">
+                    {PLC_IN_LABELS.map((l, i) => (
+                      <text key={l} x={EXT_X0 + i * PITCH} y={IN_Y - 18} textAnchor="middle" fontSize="9" fill="#0F172A">
+                        {l}
                       </text>
-                      <circle
-                        cx={PIN_MAP['plc-up'].x}
-                        cy={PIN_MAP['plc-up'].y}
-                        r={plan.needsOutputPower ? 6.5 : 5}
-                        fill={plan.needsOutputPower ? '#DC2626' : '#64748B'}
-                        stroke="#FFFFFF"
-                        strokeWidth="1.4"
-                      />
-                    </g>
-                    <g>
-                      <text
-                        x={PIN_MAP['plc-zp'].x}
-                        y="512"
-                        textAnchor="middle"
-                        fill="#93C5FD"
-                        fontSize="9.5"
-                        fontWeight="700"
-                        fontFamily="monospace"
-                      >
-                        ZP
+                    ))}
+                    <text x={EXT_X0 + 4 * PITCH} y={IN_Y + 50} textAnchor="middle" fontSize="11" fontWeight="700" fill="#0F172A">
+                      GİRİŞLER
+                    </text>
+                    <text x={EXT_X0 + 4 * PITCH} y={IN_Y + 76} textAnchor="middle" fontSize="13" fontWeight="700" fill="#0F172A">
+                      EK MODÜL
+                    </text>
+                    <text x={EXT_X0 + 4 * PITCH} y={OUT_Y - 40} textAnchor="middle" fontSize="11" fontWeight="700" fill="#0F172A">
+                      ÇIKIŞLAR
+                    </text>
+                    {EXT_OUT_LABELS.map((l, i) => (
+                      <text key={l} x={EXT_X0 + i * PITCH} y={OUT_Y + 26} textAnchor="middle" fontSize="9" fill="#0F172A">
+                        {l}
                       </text>
-                      <circle
-                        cx={PIN_MAP['plc-zp'].x}
-                        cy={PIN_MAP['plc-zp'].y}
-                        r={plan.needsOutputPower ? 6.5 : 5}
-                        fill={plan.needsOutputPower ? '#1D4ED8' : '#64748B'}
-                        stroke="#FFFFFF"
-                        strokeWidth="1.4"
-                      />
-                    </g>
-                    {OUTPUT_NAMES.map((yAddr) => {
-                      const p = PIN_MAP[`plc-${yAddr}`];
-                      const used = activeOutputSet.has(yAddr);
-                      return (
-                        <g key={yAddr}>
-                          <text
-                            x={p.x}
-                            y="512"
-                            textAnchor="middle"
-                            fill={used ? '#86EFAC' : '#94A3B8'}
-                            fontSize="9.5"
-                            fontWeight={used ? '700' : '400'}
-                            fontFamily="monospace"
-                          >
-                            {yAddr}
-                          </text>
-                          <circle
-                            cx={p.x}
-                            cy={p.y}
-                            r={used ? 6.5 : 4.8}
-                            fill={used ? '#16A34A' : '#64748B'}
-                            stroke="#FFFFFF"
-                            strokeWidth="1.4"
-                          />
-                        </g>
-                      );
-                    })}
+                    ))}
                   </g>
+                  <HBlock x0={EXT_X0} y={IN_Y} n={9} faded />
+                  <HBlock x0={EXT_X0} y={OUT_Y} n={9} faded />
 
-                  {/* ========================================================== */}
-                  {/* COLOR-CODED INTERACTIVE WIRES LAYER                        */}
-                  {/* ========================================================== */}
-                  <g>
-                    {plan.connections.map((conn) => {
-                      const style = WIRE_STYLES[conn.color];
-                      const { d, labelX, labelY } = buildWirePath(conn);
-                      if (!d) return null;
+                  {/* ANAHTAR / BUTON DEVRESİ */}
+                  <rect x="740" y="160" width="248" height="250" rx="4" fill="#FFFFFF" stroke="#334155" />
+                  <rect x={SW_X - 12} y={SW_Y0 - 12} width="24" height={8 * PITCH + 24} rx="3" fill="#22C55E" stroke="#15803D" />
+                  {SW_LABELS.map((l, i) => (
+                    <g key={l}>
+                      <text x={SW_X - 18} y={SW_Y0 + i * PITCH + 3} textAnchor="end" fontSize="9" fontWeight="700" fill="#0F172A">
+                        {l}
+                      </text>
+                      <Hole x={SW_X} y={SW_Y0 + i * PITCH} active={badgeByPin.has(`sw-${l}`)} />
+                    </g>
+                  ))}
+                  {Array.from({ length: 8 }, (_, i) => {
+                    const cx = 852 + i * 17;
+                    const used = badgeByPin.has(`sw-X${i}`);
+                    return (
+                      <g key={`sw-col-${i}`}>
+                        <circle cx={cx} cy="196" r="4.5" fill="#B91C1C" stroke="#7F1D1D" />
+                        <text x={cx} y="216" textAnchor="middle" fontSize="6" fill="#334155">On</text>
+                        <rect x={cx - 3} y="222" width="6" height="14" rx="2" fill="#94A3B8" stroke="#475569" />
+                        <text x={cx} y="246" textAnchor="middle" fontSize="6" fill="#334155">Off</text>
+                        <circle cx={cx} cy="266" r="6" fill="#EF4444" stroke={used ? '#B45309' : '#7F1D1D'} strokeWidth={used ? 2 : 1} />
+                        <text x={cx} y="288" textAnchor="middle" fontSize="8" fontWeight={used ? '700' : '400'} fill="#0F172A">
+                          X{i}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  <text x="864" y="400" textAnchor="middle" fontSize="11" fontWeight="700" fill="#0F172A">
+                    ANAHTAR / BUTON DEVRESİ
+                  </text>
+                  <text x="852" y="318" fontSize="8" fill="#475569">Anahtar On ya da</text>
+                  <text x="852" y="330" fontSize="8" fill="#475569">butona basınca X</text>
+                  <text x="852" y="342" fontSize="8" fill="#475569">ucuna +24V gelir.</text>
+                  <text x="852" y="360" fontSize="8" fill="#475569">COM klemensi yoktur,</text>
+                  <text x="852" y="372" fontSize="8" fill="#475569">besleme içeriden.</text>
 
-                      const isChecked = Boolean(checkedIds[conn.id]);
-                      const isHovered = hoveredWireId === conn.id;
-                      const isDimmed = hoveredWireId !== null && !isHovered;
+                  {/* RÖLE DEVRESİ */}
+                  <rect x="740" y="424" width="248" height="208" rx="4" fill="#FFFFFF" stroke="#334155" />
+                  <rect x="756" y="436" width="216" height="18" rx="2" fill="#22C55E" opacity="0.45" />
+                  <text x="864" y="449" textAnchor="middle" fontSize="8" fill="#14532D">
+                    NO / C / NC kontakları (pompa, motor için)
+                  </text>
+                  {Array.from({ length: 8 }, (_, i) => {
+                    const used = badgeByPin.has(`rl-Y${i}`);
+                    return (
+                      <g key={`relay-${i}`}>
+                        <circle cx={RL_X0 + i * RL_PITCH} cy="468" r="3.5" fill={used ? '#FACC15' : '#E2E8F0'} stroke="#94A3B8" />
+                        <rect x={RL_X0 + i * RL_PITCH - 8} y="478" width="16" height="34" rx="2" fill="#FB923C" stroke={used ? '#B45309' : '#C2410C'} strokeWidth={used ? 2 : 1} />
+                        <text x={RL_X0 + i * RL_PITCH} y="499" textAnchor="middle" fontSize="7" fill="#7C2D12">
+                          {i}
+                        </text>
+                      </g>
+                    );
+                  })}
+                  <HBlock x0={RL_X0} y={RL_Y} n={9} pitch={RL_PITCH} activeIdx={usedIdx('rl-', RL_LABELS)} />
+                  {RL_LABELS.map((l, i) => (
+                    <text key={l} x={RL_X0 + i * RL_PITCH} y={RL_Y + 24} textAnchor="middle" fontSize="8.5" fontWeight="700" fill="#0F172A">
+                      {l}
+                    </text>
+                  ))}
+                  <text x="864" y="622" textAnchor="middle" fontSize="11" fontWeight="700" fill="#0F172A">
+                    RÖLE DEVRESİ
+                  </text>
 
+                  {/* Analog kaynak uçları */}
+                  {plan.connections
+                    .filter((c) => c.category === 'analog')
+                    .map((c) => {
+                      const p = PINS[c.fromPinId];
+                      return p ? (
+                        <g key={`src-${c.id}`}>
+                          <circle cx={p.x} cy={p.y} r="4" fill="#7C3AED" />
+                          <text x={p.x + 8} y={p.y + 3} fontSize="8" fill="#5B21B6">
+                            {c.fromTerminal}
+                          </text>
+                        </g>
+                      ) : null;
+                    })}
+
+                  {/* Gösterilen kablo */}
+                  {shownConn &&
+                    (() => {
+                      const a = PINS[shownConn.fromPinId];
+                      const b = PINS[shownConn.toPinId];
+                      if (!a || !b) return null;
+                      const stroke = WIRE_STYLES[shownConn.color].stroke;
+                      return (
+                        <g data-testid="wiring-shown-wire">
+                          <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#FFFFFF" strokeWidth="8" strokeLinecap="round" />
+                          <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={stroke} strokeWidth="4" strokeLinecap="round" />
+                          <circle cx={a.x} cy={a.y} r="9" fill="none" stroke={stroke} strokeWidth="2.5" />
+                          <circle cx={b.x} cy={b.y} r="9" fill="none" stroke={stroke} strokeWidth="2.5" />
+                        </g>
+                      );
+                    })()}
+
+                  {/* Adım numaraları (her iki uçta) */}
+                  {plan.connections.flatMap((c) =>
+                    [c.fromPinId, c.toPinId].map((pid) => {
+                      const p = PINS[pid];
+                      if (!p) return null;
+                      const off = badgeOffset(pid);
+                      const isChecked = Boolean(checkedIds[c.id]);
+                      const isShown = shownConn?.id === c.id;
+                      const stroke = WIRE_STYLES[c.color].stroke;
                       return (
                         <g
-                          key={conn.id}
-                          data-testid={`svg-wire-${conn.id}`}
-                          onClick={() => toggleWire(conn.id)}
-                          onMouseEnter={() => setHoveredWireId(conn.id)}
-                          onMouseLeave={() => setHoveredWireId(null)}
-                          className="cursor-pointer touch-pan-x touch-pan-y"
-                          opacity={isDimmed ? 0.22 : 1}
+                          key={`${c.id}-${pid}`}
+                          data-testid={`svg-wire-badge-${c.id}`}
+                          className="cursor-pointer"
+                          onClick={() => toggleWire(c.id)}
+                          onMouseEnter={() => setHoveredId(c.id)}
+                          onMouseLeave={() => setHoveredId(null)}
                         >
-                          {/* Invisible wider hit target for easy touch/mouse selection */}
-                          <path
-                            d={d}
-                            fill="none"
-                            stroke="transparent"
-                            strokeWidth="14"
-                            strokeLinejoin="round"
+                          <circle
+                            cx={p.x + off.x}
+                            cy={p.y + off.y}
+                            r={isShown ? 10.5 : 9}
+                            fill={isChecked ? '#16A34A' : isShown ? stroke : '#FFFFFF'}
+                            stroke={isChecked ? '#14532D' : stroke}
+                            strokeWidth="2"
                           />
-                          {/* Outer highlight halo when hovered or checked */}
-                          {(isHovered || isChecked) && (
-                            <path
-                              d={d}
-                              fill="none"
-                              stroke={isChecked ? '#00C853' : style.stroke}
-                              strokeWidth={isHovered ? '8' : '6'}
-                              strokeOpacity={isHovered ? 0.35 : 0.22}
-                              strokeLinejoin="round"
-                              strokeLinecap="round"
-                            />
-                          )}
-                          {/* Main wire stroke */}
-                          <path
-                            d={d}
-                            fill="none"
-                            stroke={style.stroke}
-                            strokeWidth={isHovered ? '3.6' : isChecked ? '3.1' : '2.3'}
-                            strokeDasharray={isChecked || isHovered ? undefined : '6 3'}
-                            strokeLinejoin="round"
-                            strokeLinecap="round"
-                          />
-                          {/* Step number badge on the wire */}
-                          <g data-testid={`svg-wire-badge-${conn.id}`}>
-                            <circle
-                              cx={labelX}
-                              cy={labelY}
-                              r={isHovered ? 10 : 8.5}
-                              fill={isChecked ? '#00C853' : '#FFFFFF'}
-                              stroke={isChecked ? '#007A33' : style.stroke}
-                              strokeWidth="1.8"
-                            />
-                            <text
-                              x={labelX}
-                              y={labelY + 3.2}
-                              textAnchor="middle"
-                              fill={isChecked ? '#FFFFFF' : '#0F172A'}
-                              fontSize="8.5"
-                              fontWeight="700"
-                              fontFamily="monospace"
-                            >
-                              {isChecked ? '✓' : conn.stepNumber}
-                            </text>
-                          </g>
+                          <text
+                            x={p.x + off.x}
+                            y={p.y + off.y + 3.5}
+                            textAnchor="middle"
+                            fontSize="10"
+                            fontWeight="700"
+                            fill={isChecked || isShown ? '#FFFFFF' : '#0F172A'}
+                          >
+                            {isChecked ? '✓' : c.stepNumber}
+                          </text>
                         </g>
                       );
-                    })}
-                  </g>
+                    })
+                  )}
                 </svg>
               </div>
             </div>
+
+            <div
+              data-testid="wiring-hardware-notice"
+              className="px-3 py-2 rounded border border-[#CBD2DC] bg-white text-[11px] text-[#334155] leading-relaxed space-y-1"
+            >
+              <div className="flex items-start gap-1.5">
+                <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#0B4EA2]" aria-hidden="true" />
+                <span>{plan.hardwareNotice}</span>
+              </div>
+              <ul className="list-disc pl-5 space-y-0.5">
+                {plan.panelNotes.map((n) => (
+                  <li key={n}>{n}</li>
+                ))}
+              </ul>
+            </div>
           </div>
 
-          {/* Right Zone: Interactive Lab Wiring Checklist */}
-          <aside className="w-full lg:w-[390px] xl:w-[420px] shrink-0 bg-white border-t lg:border-t-0 lg:border-l border-[#CBD2DC] flex flex-col lg:min-h-0">
-            {/* Checklist Header & Progress */}
+          {/* Sağ: adım adım liste */}
+          <aside className="order-first lg:order-none w-full lg:w-[400px] xl:w-[430px] shrink-0 bg-white border-b lg:border-b-0 lg:border-l border-[#CBD2DC] flex flex-col lg:min-h-0">
             <div className="px-4 py-3 border-b border-[#E2E8F0] space-y-2 shrink-0">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-bold text-[#0F172A]">
-                  Adım Adım Bağlantı Kontrol Listesi
-                </h3>
+                <h3 className="text-xs font-bold text-[#0F172A]">Takılacak kablolar (sırayla)</h3>
                 <span
                   data-testid="wiring-progress-count"
-                  className={`font-mono tabular-nums text-xs font-bold ${
-                    allChecked ? 'text-[#007A33]' : 'text-[#0B4EA2]'
-                  }`}
+                  className={`font-mono tabular-nums text-xs font-bold ${allChecked ? 'text-[#007A33]' : 'text-[#0B4EA2]'}`}
                 >
-                  {checkedCount} / {totalCount} Bağlandı
+                  {checkedCount} / {totalCount} takıldı
                 </span>
               </div>
-
-              {/* Progress bar */}
               <div className="h-1.5 w-full rounded-full bg-[#E2E8F0] overflow-hidden">
                 <div
                   className="h-full bg-[#00C853] transition-all duration-200"
-                  style={{
-                    width: totalCount > 0 ? `${Math.round((checkedCount / totalCount) * 100)}%` : '0%',
-                  }}
+                  style={{ width: totalCount > 0 ? `${Math.round((checkedCount / totalCount) * 100)}%` : '0%' }}
                 />
               </div>
-
               {totalCount > 0 && (
-                <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
-                  <span className="text-[11px] text-[#64748B]">
-                    Taktığınız kabloyu işaretleyin (şemada vurgulanır)
-                  </span>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] text-[#64748B]">Taktığınız kabloya dokunun; sıradaki şemada çizilir.</span>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
@@ -1468,7 +613,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                     <button
                       type="button"
                       data-testid="wiring-reset-checks-btn"
-                      onClick={handleResetChecks}
+                      onClick={() => setCheckedIds({})}
                       disabled={checkedCount === 0}
                       className="h-7 px-2 rounded border border-[#CBD2DC] bg-white hover:bg-[#F1F5F9] disabled:opacity-40 text-[11px] font-medium text-[#334155] flex items-center gap-1 cursor-pointer"
                     >
@@ -1480,7 +625,6 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
               )}
             </div>
 
-            {/* Checklist Items or Empty State */}
             <div className="lg:flex-1 lg:min-h-0 lg:overflow-y-auto wpl-scrollbar p-3 space-y-2">
               {totalCount === 0 ? (
                 <div
@@ -1488,19 +632,18 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                   className="rounded border border-[#CBD2DC] bg-[#F8FAFC] p-4 text-center space-y-2"
                 >
                   <Cable className="w-6 h-6 text-[#94A3B8] mx-auto" aria-hidden="true" />
-                  <p className="text-xs font-semibold text-[#334155]">
-                    Fiziksel I/O bağlantısı tespit edilmedi
-                  </p>
+                  <p className="text-xs font-semibold text-[#334155]">Takılacak kablo yok</p>
                   <p className="text-[11px] text-[#64748B] leading-relaxed">
-                    Mevcut Ladder devresinde fiziksel giriş (<strong className="font-mono">X0–X7</strong>), çıkış (<strong className="font-mono">Y0–Y5</strong>) veya analog kanal (<strong className="font-mono">D1110–D1113</strong>) bulunduğunda gereken tüm BETİ eğitim seti kabloları burada otomatik listelenir.
+                    Devrede PLC üzerindeki bir giriş (<strong className="font-mono">X0–X7</strong>), çıkış (
+                    <strong className="font-mono">Y0–Y5</strong>) ya da analog kanal (
+                    <strong className="font-mono">D1110–D1113</strong>) kullanılınca gereken kablolar burada sırayla listelenir.
                   </p>
                 </div>
               ) : (
                 plan.connections.map((conn) => {
                   const style = WIRE_STYLES[conn.color];
                   const isChecked = Boolean(checkedIds[conn.id]);
-                  const isHovered = hoveredWireId === conn.id;
-
+                  const isShown = shownConn?.id === conn.id;
                   return (
                     <button
                       key={conn.id}
@@ -1508,60 +651,37 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                       data-testid={`wiring-step-${conn.id}`}
                       aria-pressed={isChecked}
                       onClick={() => toggleWire(conn.id)}
-                      onMouseEnter={() => setHoveredWireId(conn.id)}
-                      onMouseLeave={() => setHoveredWireId(null)}
+                      onMouseEnter={() => setHoveredId(conn.id)}
+                      onMouseLeave={() => setHoveredId(null)}
                       className={`w-full text-left rounded border p-2.5 transition-colors cursor-pointer flex items-start gap-2.5 ${
                         isChecked
                           ? 'border-[#00C853] bg-[#F0FDF4]'
-                          : isHovered
+                          : isShown
                             ? 'border-[#0B4EA2] bg-[#EEF4FC]'
                             : 'border-[#CBD2DC] bg-white hover:bg-[#F8FAFC]'
                       }`}
                     >
-                      {/* Step checkbox indicator */}
                       <span
-                        className={`mt-0.5 w-6 h-6 rounded border shrink-0 flex items-center justify-center font-mono text-[11px] font-bold transition-colors ${
-                          isChecked
-                            ? 'bg-[#00C853] border-[#00963F] text-white'
-                            : 'bg-[#F8FAFC] border-[#94A3B8] text-[#334155]'
+                        className={`mt-0.5 w-6 h-6 rounded-full shrink-0 flex items-center justify-center font-mono text-[11px] font-bold ${
+                          isChecked ? 'bg-[#00C853] text-white' : 'text-white'
                         }`}
+                        style={isChecked ? undefined : { backgroundColor: style.stroke }}
                         aria-hidden="true"
                       >
                         {isChecked ? <Check className="w-3.5 h-3.5 stroke-[3]" /> : conn.stepNumber}
                       </span>
-
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#0F172A]">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0 border border-black/15"
-                              style={{ backgroundColor: style.swatch }}
-                              aria-hidden="true"
-                            />
-                            <span>{conn.colorLabel}</span>
-                          </span>
-                          <span
-                            className={`text-[10px] font-semibold ${
-                              isChecked ? 'text-[#007A33]' : 'text-[#64748B]'
-                            }`}
-                          >
-                            {isChecked ? 'Bağlandı ✓' : 'Bekliyor'}
-                          </span>
-                        </div>
-
-                        <div className="font-mono text-xs font-bold text-[#0F172A] leading-snug break-words">
-                          <span className="text-[#475569] font-normal">{conn.fromModule}</span>{' '}
-                          {conn.fromTerminal}{' '}
+                        <div className="text-[13px] text-[#0F172A] leading-snug break-words">
+                          {fmtEnd(conn.fromModule, conn.fromTerminal)}{' '}
                           <span className="text-[#0B4EA2]" aria-hidden="true">
                             →
                           </span>{' '}
-                          <span className="text-[#475569] font-normal">{conn.toModule}</span>{' '}
-                          {conn.toTerminal}
+                          {fmtEnd(conn.toModule, conn.toTerminal)}
                         </div>
-
-                        <p className="text-[11px] text-[#475569] leading-snug">
-                          {conn.description}
-                        </p>
+                        <p className="text-[11px] text-[#475569] leading-snug">{conn.description}</p>
+                        <span className={`text-[10px] font-semibold ${isChecked ? 'text-[#007A33]' : style.text}`}>
+                          {isChecked ? 'Takıldı ✓' : conn.colorLabel}
+                        </span>
                       </div>
                     </button>
                   );
@@ -1569,12 +689,11 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
               )}
             </div>
 
-            {/* Bottom Safety Note & Close */}
             <div className="px-4 py-2.5 bg-[#F8FAFC] border-t border-[#CBD2DC] flex items-center justify-between gap-2 shrink-0">
               <span className="text-[11px] text-[#475569]">
                 {allChecked
-                  ? 'Tüm kablolar bağlandı — enerji verebilirsiniz.'
-                  : 'Enerji vermeden önce +24V / GND uçlarını kontrol edin.'}
+                  ? 'Tüm kablolar takıldı. Enerji vermeden önce bir kez daha kontrol edin.'
+                  : 'Kabloları enerji kapalıyken takın.'}
               </span>
               <button
                 type="button"
