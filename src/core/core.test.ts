@@ -1321,7 +1321,7 @@ test('Phase 6 Template — DVP-SX2 Analog AD0 Temperature Control (Örnek 8.1): 
 // PHASE 7 TESTS: BETİ Delta PLC Training Set Automatic Wiring Analyzer
 // ============================================================================
 
-test('Phase 7 WiringAnalyzer: Analyzes arbitrary custom Ladder circuit, carries device comments, and generates exact NPN/Sink cables', () => {
+test('Phase 7 WiringAnalyzer: Analyzes arbitrary custom Ladder circuit, carries device comments, and wires power like the lab sheets (Şekil 4)', () => {
   const parsed = parseIlToLadder(
     ['LD X2', 'ANI X0', 'OUT Y3', 'LD X2', 'OUT Y1', 'END'].join('\n'),
     'DVP-SX2',
@@ -1346,18 +1346,22 @@ test('Phase 7 WiringAnalyzer: Analyzes arbitrary custom Ladder circuit, carries 
   );
   assert.equal(plan.usedAnalogChannels.length, 0);
 
-  // Verify mandatory power/ground wires (S/S, UP, Button COM, ZP, LED COM) + 2 inputs + 2 outputs = 9 wires
+  // Föy (Şekil 4): +24V -> anahtar ortağı, GND -> S/S, +24V -> UP, GND -> ZP, +24V -> yük ortağı
+  // + 2 inputs + 2 outputs = 9 wires
   assert.equal(plan.connections.length, 9);
-  assert.equal(plan.connections[0].id, 'pwr-24v-ss');
-  assert.equal(plan.connections[0].color, 'red');
-  assert.equal(plan.connections[1].id, 'pwr-24v-up');
-  assert.equal(plan.connections[1].color, 'red');
-  assert.equal(plan.connections[2].id, 'gnd-btn-com');
-  assert.equal(plan.connections[2].color, 'blue');
-  assert.equal(plan.connections[3].id, 'gnd-plc-zp');
-  assert.equal(plan.connections[3].color, 'blue');
-  assert.equal(plan.connections[4].id, 'gnd-led-com');
-  assert.equal(plan.connections[4].color, 'blue');
+  const power = plan.connections.slice(0, 5).map((c) => [c.fromTerminal, c.toTerminal, c.color]);
+  assert.deepEqual(power, [
+    ['+24V DC', 'COM (+)', 'red'],
+    ['GND (0V)', 'S/S', 'blue'],
+    ['+24V DC', 'UP', 'red'],
+    ['GND (0V)', 'ZP', 'blue'],
+    ['+24V DC', 'COM (+)', 'red'],
+  ]);
+  assert.equal(plan.connections[1].id, 'gnd-plc-ss');
+  assert.equal(plan.connections[4].id, 'pwr-24v-led-com');
+  // S/S hiçbir zaman +24V'a, yük ortağı hiçbir zaman GND'ye bağlanmaz
+  assert.ok(!plan.connections.some((c) => c.toTerminal === 'S/S' && c.fromTerminal.includes('+24V')));
+  assert.ok(!plan.connections.some((c) => c.toTerminal.startsWith('COM') && c.fromTerminal.startsWith('GND')));
 
   const x0Wire = plan.connections.find((c) => c.id === 'in-X0');
   assert.ok(x0Wire);
@@ -1395,8 +1399,12 @@ test('Phase 7 WiringAnalyzer: Detects SX2 Analog D1110 (AD0) purple wires and su
   );
   assert.equal(plan.needsAnalogWiring, true);
 
-  // Relay target switches common GND wire and green output pins to relay-*
-  assert.ok(plan.connections.some((c) => c.id === 'gnd-relay-com' && c.toPinId === 'relay-com'));
+  // Relay target: coil common goes to +24V (NPN outputs), green output pins go to relay-*
+  assert.ok(
+    plan.connections.some(
+      (c) => c.id === 'pwr-24v-relay-com' && c.toPinId === 'relay-com' && c.fromTerminal === '+24V DC'
+    )
+  );
   const y0Wire = plan.connections.find((c) => c.id === 'out-Y0');
   assert.equal(y0Wire?.toPinId, 'relay-Y0');
   assert.equal(y0Wire?.deviceComment, 'Isıtıcı');
