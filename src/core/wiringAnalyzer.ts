@@ -53,7 +53,7 @@ export interface WiringPlan {
 
 const BETI_PANEL_MODEL: LadderProgram['model'] = 'DVP-SX2';
 const HARDWARE_VERIFICATION_NOTICE =
-  'Bu kablolama şeması yazılımsal devre analizine dayanan bir eğitim yardımcısıdır. Fiziksel panele enerji vermeden önce klemens numaralarını, 24V/0V polaritesini (NPN/Sink) ve çıkış tipini resmi Delta DVP ve BETİ eğitim seti dokümantasyonuyla doğrulayın.';
+  'Bağlantılar laboratuvar deney föylerindeki PLC bağlantı şemasına (Şekil 4) göredir: S/S → GND, anahtarların ortak ucu → +24V, UP → +24V, ZP → GND, röle/LED ortak ucu → +24V. Panele enerji vermeden önce her bağlantıyı föydeki şemayla karşılaştırın.';
 
 const ANALOG_REG_TO_INDEX: Record<string, number> = {
   D1110: 0,
@@ -78,7 +78,9 @@ function parseOctalIoAddress(raw: string): { prefix: 'X' | 'Y'; normalized: stri
 
 /**
  * Automatically inspects ANY LadderProgram (templates or custom circuits) and derives the exact
- * physical wiring connections for the BETİ Delta DVP-20SX2 PLC Educational Training Set (NPN/Sink).
+ * physical wiring connections for the Delta DVP-20SX2 lab panel, as drawn in the lab sheets (Şekil 4):
+ * inputs: S/S -> 0V and the switch common -> +24V (a closed switch feeds +24V into Xn);
+ * outputs: NPN transistor (UP = +24V, ZP = 0V), every load sits between +24V and its Yn terminal.
  */
 export function analyzeProgramWiring(
   program: LadderProgram,
@@ -267,19 +269,35 @@ export function analyzeProgramWiring(
     step += 1;
   };
 
-  // 1. +24V DC Red common supply lines (NPN/Sink standard on BETİ DVP-20SX2)
+  // Föydeki (Şekil 4) bağlantı sırası:
+  // 1. +24V -> anahtar/sensör ortak ucu, 2. GND -> S/S, 3. +24V -> UP, 4. GND -> ZP,
+  // 5. +24V -> röle/LED ortak ucu (çıkışlar NPN: Y ucu yükü 0V'a çeker).
   if (needsInputPower) {
     pushConn({
-      id: 'pwr-24v-ss',
+      id: 'pwr-24v-btn-com',
       category: 'power',
       color: 'red',
-      colorLabel: 'Kırmızı',
+      colorLabel: 'Kırmızı (+24V)',
       fromModule: 'Güç Kaynağı',
       fromTerminal: '+24V DC',
+      toModule: 'Anahtar / Buton Ünitesi',
+      toTerminal: 'COM (+)',
+      description:
+        'Anahtar ve sensörlerin ortak ucu +24V\'a bağlanır; anahtar kapanınca X girişine +24V gelir.',
+      fromPinId: 'psu-24v-1',
+      toPinId: 'btn-com',
+    });
+    pushConn({
+      id: 'gnd-plc-ss',
+      category: 'ground',
+      color: 'blue',
+      colorLabel: 'Mavi (GND)',
+      fromModule: 'Güç Kaynağı',
+      fromTerminal: 'GND (0V)',
       toModule: 'DVP-20SX2 PLC',
       toTerminal: 'S/S',
-      description: 'Giriş ortak besleme ucu (NPN/Sink bağlantı standardı).',
-      fromPinId: 'psu-24v-1',
+      description: 'Giriş ortak ucu S/S, GND (0V) hattına bağlanır. S/S\'ye +24V verilmez.',
+      fromPinId: 'psu-gnd-1',
       toPinId: 'plc-ss',
     });
   }
@@ -289,35 +307,15 @@ export function analyzeProgramWiring(
       id: 'pwr-24v-up',
       category: 'power',
       color: 'red',
-      colorLabel: 'Kırmızı',
+      colorLabel: 'Kırmızı (+24V)',
       fromModule: 'Güç Kaynağı',
       fromTerminal: '+24V DC',
       toModule: 'DVP-20SX2 PLC',
       toTerminal: 'UP',
-      description: 'PLC transistör çıkış bloğu +24V ortak besleme ucu.',
+      description: 'Transistör çıkış bloğunun besleme ucu UP, +24V\'a bağlanır.',
       fromPinId: 'psu-24v-2',
       toPinId: 'plc-up',
     });
-  }
-
-  // 2. GND (0V) Blue/Black common ground lines
-  if (needsInputPower) {
-    pushConn({
-      id: 'gnd-btn-com',
-      category: 'ground',
-      color: 'blue',
-      colorLabel: 'Mavi (GND)',
-      fromModule: 'Güç Kaynağı',
-      fromTerminal: 'GND (0V)',
-      toModule: 'Anahtar / Buton Ünitesi',
-      toTerminal: 'COM (-)',
-      description: 'Kullanılan X giriş butonlarının ortak eksi (0V) hattı.',
-      fromPinId: 'psu-gnd-1',
-      toPinId: 'btn-com',
-    });
-  }
-
-  if (needsOutputPower) {
     pushConn({
       id: 'gnd-plc-zp',
       category: 'ground',
@@ -327,37 +325,39 @@ export function analyzeProgramWiring(
       fromTerminal: 'GND (0V)',
       toModule: 'DVP-20SX2 PLC',
       toTerminal: 'ZP',
-      description: 'PLC çıkış bloğu ortak 0V (ZP) referans hattı.',
+      description: 'Transistör çıkış bloğunun 0V ucu ZP, GND hattına bağlanır.',
       fromPinId: 'psu-gnd-2',
       toPinId: 'plc-zp',
     });
 
     if (outputTarget === 'led') {
       pushConn({
-        id: 'gnd-led-com',
-        category: 'ground',
-        color: 'blue',
-        colorLabel: 'Mavi (GND)',
+        id: 'pwr-24v-led-com',
+        category: 'power',
+        color: 'red',
+        colorLabel: 'Kırmızı (+24V)',
         fromModule: 'Güç Kaynağı',
-        fromTerminal: 'GND (0V)',
+        fromTerminal: '+24V DC',
         toModule: 'Sinyalizasyon LED',
-        toTerminal: 'COM (-)',
-        description: 'Sinyalizasyon LED modülü ortak katot (-) bağlantısı.',
-        fromPinId: 'psu-gnd-3',
+        toTerminal: 'COM (+)',
+        description:
+          'LED\'lerin ortak ucu +24V\'a bağlanır. Çıkışlar NPN tiptir: Y çıkışı açılınca LED\'in diğer ucunu 0V\'a çeker.',
+        fromPinId: 'psu-24v-2',
         toPinId: 'led-com',
       });
     } else {
       pushConn({
-        id: 'gnd-relay-com',
-        category: 'ground',
-        color: 'blue',
-        colorLabel: 'Mavi (GND)',
+        id: 'pwr-24v-relay-com',
+        category: 'power',
+        color: 'red',
+        colorLabel: 'Kırmızı (+24V)',
         fromModule: 'Güç Kaynağı',
-        fromTerminal: 'GND (0V)',
+        fromTerminal: '+24V DC',
         toModule: 'Röle Çıkış Devresi',
-        toTerminal: 'COM (-)',
-        description: 'Röle çıkış kartı bobin ortak (-) bağlantısı.',
-        fromPinId: 'psu-gnd-3',
+        toTerminal: 'COM (+)',
+        description:
+          'Röle bobinlerinin ortak ucu +24V\'a (UP hattına) bağlanır. Çıkışlar NPN tiptir: Y çıkışı açılınca bobinin diğer ucunu 0V\'a çeker.',
+        fromPinId: 'psu-24v-2',
         toPinId: 'relay-com',
       });
     }
@@ -404,8 +404,8 @@ export function analyzeProgramWiring(
       deviceAddress: output.address,
       deviceComment: output.comment,
       description: output.comment
-        ? `PLC ${output.address} çıkışı -> ${targetModuleName} (${output.comment}).`
-        : `PLC ${output.address} çıkışı -> ${targetModuleName} ${targetTermName}.`,
+        ? `PLC ${output.address} çıkışı -> ${targetModuleName} (${output.comment}); yükün diğer ucu ortak +24V hattındadır.`
+        : `PLC ${output.address} çıkışı -> ${targetModuleName} ${targetTermName}; yükün diğer ucu ortak +24V hattındadır.`,
       fromPinId: `plc-${output.address}`,
       toPinId: `${targetPinPrefix}-${output.address}`,
     });

@@ -81,15 +81,15 @@ function buildPinMap(): Record<string, PinCoord> {
     // Top-Center: +24V DC / GND Common Supply Block (x: 225..451, y: 18..134)
     'psu-24v-1': { x: 262, y: 112, label: '+24V' },
     'psu-24v-2': { x: 306, y: 112, label: '+24V' },
-    // Ordered left-to-right spatially to eliminate GND wire crossings:
-    // psu-gnd-4 (VI0- left), psu-gnd-2 (ZP center), psu-gnd-3 (LED/Relay), psu-gnd-1 (Button right)
+    // psu-24v-1: anahtar ortak ucu, psu-24v-2: UP + röle/LED ortak ucu
+    // psu-gnd-4: analog VI-, psu-gnd-2: ZP, psu-gnd-3: yedek, psu-gnd-1: S/S
     'psu-gnd-4': { x: 352, y: 112, label: 'GND' },
     'psu-gnd-2': { x: 378, y: 112, label: 'GND' },
     'psu-gnd-3': { x: 404, y: 112, label: 'GND' },
     'psu-gnd-1': { x: 430, y: 112, label: 'GND' },
 
     // Top-Center-Right: Signalization LED Module (x: 466..682, y: 18..134)
-    'led-com': { x: 492, y: 112, label: 'COM-' },
+    'led-com': { x: 492, y: 112, label: 'COM+' },
 
     // Top-Right: Analog Potentiometer Module 0-10V (x: 702..942, y: 18..142)
     'pot-v0': { x: 734, y: 126, label: 'AD0' },
@@ -98,10 +98,10 @@ function buildPinMap(): Record<string, PinCoord> {
     'pot-v3': { x: 890, y: 126, label: 'AD3' },
 
     // Mid-Right: Switch / Push-Button Unit X0-X7 (x: 702..942, y: 170..388)
-    'btn-com': { x: 722, y: 206, label: 'COM-' },
+    'btn-com': { x: 722, y: 206, label: 'COM+' },
 
     // Bottom-Right: Relay Output Module Y0-Y5 (x: 702..942, y: 406..576)
-    'relay-com': { x: 722, y: 442, label: 'COM-' },
+    'relay-com': { x: 722, y: 442, label: 'COM+' },
 
     // Bottom-Left: DVP-20SX2 PLC (x: 28..534, y: 276..546)
     // Left Analog Terminal Strip
@@ -159,9 +159,16 @@ function buildWirePath(conn: WiringConnection): { d: string; labelX: number; lab
     return { d: '', labelX: 0, labelY: 0 };
   }
 
-  // Red +24V -> PLC S/S
-  if (conn.id === 'pwr-24v-ss') {
-    const midY = 166;
+  // Red +24V -> Button/Sensor COM (+)
+  if (conn.id === 'pwr-24v-btn-com') {
+    const ductX = 682;
+    const d = `M ${from.x} ${from.y} V 162 H ${ductX} V ${to.y} H ${to.x}`;
+    return { d, labelX: 610, labelY: 162 };
+  }
+
+  // Blue GND -> PLC S/S
+  if (conn.id === 'gnd-plc-ss') {
+    const midY = 170;
     const d = `M ${from.x} ${from.y} V ${midY} H ${to.x} V ${to.y}`;
     return { d, labelX: 188, labelY: midY };
   }
@@ -174,13 +181,6 @@ function buildWirePath(conn: WiringConnection): { d: string; labelX: number; lab
     return { d, labelX: ductX, labelY: 362 };
   }
 
-  // Blue GND -> Button COM (-)
-  if (conn.id === 'gnd-btn-com') {
-    const ductX = 682;
-    const d = `M ${from.x} ${from.y} V 162 H ${ductX} V ${to.y} H ${to.x}`;
-    return { d, labelX: 610, labelY: 162 };
-  }
-
   // Blue GND -> PLC ZP (routes through center vertical duct x=568 then bottom duct y=574)
   if (conn.id === 'gnd-plc-zp') {
     const ductX = 568;
@@ -189,17 +189,17 @@ function buildWirePath(conn: WiringConnection): { d: string; labelX: number; lab
     return { d, labelX: ductX, labelY: 416 };
   }
 
-  // Blue GND -> LED COM (-)
-  if (conn.id === 'gnd-led-com') {
-    const midY = 144;
+  // Red +24V -> LED COM (+)
+  if (conn.id === 'pwr-24v-led-com') {
+    const midY = 140;
     const d = `M ${from.x} ${from.y} V ${midY} H ${to.x} V ${to.y}`;
     return { d, labelX: (from.x + to.x) / 2, labelY: midY };
   }
 
-  // Blue GND -> Relay COM (-)
-  if (conn.id === 'gnd-relay-com') {
+  // Red +24V -> Relay COM (+)
+  if (conn.id === 'pwr-24v-relay-com') {
     const ductX = 668;
-    const d = `M ${from.x} ${from.y} V 150 H ${ductX} V ${to.y} H ${to.x}`;
+    const d = `M ${from.x} ${from.y} V 140 H ${ductX} V ${to.y} H ${to.x}`;
     return { d, labelX: ductX, labelY: 340 };
   }
 
@@ -258,7 +258,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
   program,
   onClose,
 }) => {
-  const [outputTarget, setOutputTarget] = useState<OutputWiringTarget>('led');
+  const [outputTarget, setOutputTarget] = useState<OutputWiringTarget>('relay');
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [hoveredWireId, setHoveredWireId] = useState<string | null>(null);
 
@@ -366,7 +366,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
             </span>
             <span aria-hidden="true" className="hidden sm:inline text-[#94A3B8]">·</span>
             <span className="hidden sm:inline text-[#475569]">
-              NPN / Sink (+24V → S/S &amp; UP)
+              Föy bağlantısı: S/S → GND · UP → +24V · ZP → GND
             </span>
           </div>
 
@@ -421,11 +421,11 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
               <div className="flex items-center gap-3 flex-wrap">
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <span className="w-4 h-1 rounded-full bg-[#DC2626]" aria-hidden="true" />
-                  Kırmızı: +24V (S/S, UP)
+                  Kırmızı: +24V (anahtar ortağı, UP, yük ortağı)
                 </span>
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <span className="w-4 h-1 rounded-full bg-[#1D4ED8]" aria-hidden="true" />
-                  Mavi: GND (COM, ZP)
+                  Mavi: GND (S/S, ZP)
                 </span>
                 <span className="inline-flex items-center gap-1.5 font-medium">
                   <span className="w-4 h-1 rounded-full bg-[#D97706]" aria-hidden="true" />
@@ -532,7 +532,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                     fontWeight="700"
                     fontFamily="monospace"
                   >
-                    DVP-20SX2 · NPN/Sink
+                    DVP-20SX2 · NPN transistör çıkış
                   </text>
                   <text x="28" y="76" fill="#0B4EA2" fontSize="9.5" fontWeight="700">
                     Aktif Devre Özeti
@@ -596,7 +596,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                       +24V DC
                     </text>
                     <text x="262" y="96" textAnchor="middle" fill="#991B1B" fontSize="8.5" fontFamily="monospace">
-                      S/S
+                      COM+
                     </text>
                     <text x="306" y="96" textAnchor="middle" fill="#991B1B" fontSize="8.5" fontFamily="monospace">
                       UP
@@ -646,7 +646,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                         const p = PIN_MAP[pid];
                         const active =
                           (pid === 'psu-gnd-1' && plan.needsInputPower) ||
-                          ((pid === 'psu-gnd-2' || pid === 'psu-gnd-3') && plan.needsOutputPower) ||
+                          (pid === 'psu-gnd-2' && plan.needsOutputPower) ||
                           (pid === 'psu-gnd-4' && plan.needsAnalogWiring);
                         return (
                           <g key={pid}>
@@ -700,16 +700,16 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                       SİNYALİZASYON LED (L0–L5)
                     </text>
 
-                    {/* COM(-) pin */}
-                    <text x="492" y="96" textAnchor="middle" fill="#1E40AF" fontSize="8" fontFamily="monospace">
-                      COM-
+                    {/* COM(+) pin: NPN çıkışlarda yükün ortak ucu +24V */}
+                    <text x="492" y="96" textAnchor="middle" fill="#B91C1C" fontSize="8" fontFamily="monospace">
+                      COM+
                     </text>
                     <circle
                       cx={PIN_MAP['led-com'].x}
                       cy={PIN_MAP['led-com'].y}
                       r={outputTarget === 'led' && plan.needsOutputPower ? 6.5 : 5}
-                      fill={outputTarget === 'led' && plan.needsOutputPower ? '#1D4ED8' : '#E2E8F0'}
-                      stroke="#1E3A8A"
+                      fill={outputTarget === 'led' && plan.needsOutputPower ? '#DC2626' : '#E2E8F0'}
+                      stroke="#7F1D1D"
                       strokeWidth="1.5"
                     />
 
@@ -851,24 +851,24 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                       ANAHTAR / BUTON ÜNİTESİ (X0–X7)
                     </text>
 
-                    {/* COM(-) terminal */}
+                    {/* COM(+) terminal: anahtarların ortak ucu +24V */}
                     <circle
                       cx={PIN_MAP['btn-com'].x}
                       cy={PIN_MAP['btn-com'].y}
                       r={plan.needsInputPower ? 6 : 4.5}
-                      fill={plan.needsInputPower ? '#1D4ED8' : '#E2E8F0'}
-                      stroke="#1E3A8A"
+                      fill={plan.needsInputPower ? '#DC2626' : '#E2E8F0'}
+                      stroke="#7F1D1D"
                       strokeWidth="1.5"
                     />
                     <text
                       x="736"
                       y="209"
-                      fill="#1E40AF"
+                      fill="#B91C1C"
                       fontSize="9"
                       fontWeight="700"
                       fontFamily="monospace"
                     >
-                      COM (-) → GND Ortak
+                      COM (+) → +24V Ortak
                     </text>
 
                     {/* X0..X7 buttons in clean single column (all pins on left edge) */}
@@ -939,24 +939,24 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                       RÖLE ÇIKIŞ DEVRESİ (Y0–Y5)
                     </text>
 
-                    {/* COM(-) pin */}
+                    {/* COM(+) pin: röle bobinlerinin ortak ucu +24V (UP hattı) */}
                     <circle
                       cx={PIN_MAP['relay-com'].x}
                       cy={PIN_MAP['relay-com'].y}
                       r={outputTarget === 'relay' && plan.needsOutputPower ? 6 : 4.5}
-                      fill={outputTarget === 'relay' && plan.needsOutputPower ? '#1D4ED8' : '#E2E8F0'}
-                      stroke="#1E3A8A"
+                      fill={outputTarget === 'relay' && plan.needsOutputPower ? '#DC2626' : '#E2E8F0'}
+                      stroke="#7F1D1D"
                       strokeWidth="1.5"
                     />
                     <text
                       x="736"
                       y="445"
-                      fill="#1E40AF"
+                      fill="#B91C1C"
                       fontSize="9"
                       fontWeight="700"
                       fontFamily="monospace"
                     >
-                      COM (-) → GND Ortak
+                      COM (+) → +24V Ortak
                     </text>
 
                     {/* R0..R5 relays in clean single column (all pins on left edge) */}
@@ -1113,7 +1113,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                         cx={PIN_MAP['plc-ss'].x}
                         cy={PIN_MAP['plc-ss'].y}
                         r={plan.needsInputPower ? 6.5 : 5}
-                        fill={plan.needsInputPower ? '#DC2626' : '#64748B'}
+                        fill={plan.needsInputPower ? '#1D4ED8' : '#64748B'}
                         stroke="#FFFFFF"
                         strokeWidth="1.4"
                       />
@@ -1121,7 +1121,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
                         x={PIN_MAP['plc-ss'].x}
                         y="314"
                         textAnchor="middle"
-                        fill="#FCA5A5"
+                        fill="#93C5FD"
                         fontSize="9.5"
                         fontWeight="700"
                         fontFamily="monospace"
@@ -1192,7 +1192,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({
 
                     {/* Faceplate I/O Status Labels */}
                     <text x="110" y="384" fill="#334155" fontSize="10" fontWeight="700" fontFamily="monospace">
-                      GİRİŞLER (S/S = +24V DC · NPN/Sink)
+                      GİRİŞLER (S/S = GND · anahtar +24V verir)
                     </text>
                     <g>
                       {INPUT_NAMES.map((xAddr, idx) => {
