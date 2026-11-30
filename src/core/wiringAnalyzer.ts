@@ -55,7 +55,8 @@ const HARDWARE_VERIFICATION_NOTICE =
   'Bağlantılar SDÜ Mekatronik laboratuvarındaki BETİ Delta PLC eğitim setine ve deney föylerindeki Şekil 4\'e göredir. Kabloları paneldeki yeşil klemenslere takın; PLC\'nin kendi klemensleri panele hazır bağlıdır. Enerji vermeden önce her kabloyu bu listeyle karşılaştırın.';
 
 const PANEL_NOTES = [
-  'ANAHTAR / BUTON ve RÖLE DEVRESİ +24V beslemesini panelin içinden alır; onlar için ayrıca COM kablosu takılmaz.',
+  'ANAHTAR / BUTON ve RÖLE DEVRESİ +24V beslemesini panelin içinden alır; onlar için ayrıca COM kablosu takılmaz. Föy Şekil 4\'teki "+24V → sensörlerin ortak ucu" ve "röle bobinlerinin ortak ucu → UP (+24V)" çizgileri bu iç bağlantılardır.',
+  'RÖLE DEVRESİ\'nin üstündeki NO / C / NC klemensleri röle kontaklarıdır; PLC kablolamasına girmez. Föy Şekil 4\'te P3 kontağının sürdüğü motor M (R–Mp uçları) panelde yoktur.',
   '"NA" yazan klemensler boştur, hiçbir yere bağlanmaz.',
   'Bir girişi açmak için ilgili anahtarı On yapın ya da butonuna basın: X ucuna +24V gelir, PLC üzerindeki IN lambası yanar.',
   'Çıkış açılınca RÖLE DEVRESİ\'ndeki ilgili rölenin lambası yanar ve röle çeker (NO–C kontağı kapanır).',

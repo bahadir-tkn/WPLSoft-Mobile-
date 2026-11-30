@@ -47,6 +47,11 @@ const PLC_OUT_LABELS = ['UP', 'ZP', 'Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5', 'NA'];
 const EXT_OUT_LABELS = ['C0', 'Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5', 'Y6', 'Y7'];
 const SW_LABELS = ['NA', 'X7', 'X6', 'X5', 'X4', 'X3', 'X2', 'X1', 'X0'];
 const RL_LABELS = ['Y0', 'Y1', 'Y2', 'Y3', 'Y4', 'Y5', 'Y6', 'Y7', 'NA'];
+const RL_CONTACT_LABELS = [
+  ['NO0', 'C0', 'NC0', 'NO1', 'C1', 'NC1', 'NO2', 'C2', 'NC2'],
+  ['NO3', 'C3', 'NC3', 'NO4', 'C4', 'NC4', 'NO5', 'C5', 'NC5'],
+  ['NO6', 'C6', 'NC6', 'NO7', 'C7', 'NC7', 'NA', 'NA', 'NA'],
+];
 const AD_LABELS = ['V0+', 'I0+', 'VI0-', 'V1+', 'I1+', 'VI1-', 'V2+', 'I2+', 'VI2-'];
 
 function buildPins(): Record<string, Pin> {
@@ -460,17 +465,38 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, 
 
                   {/* RÖLE DEVRESİ */}
                   <rect x="740" y="424" width="248" height="208" rx="4" fill="#FFFFFF" stroke="#334155" />
-                  <rect x="756" y="436" width="216" height="18" rx="2" fill="#22C55E" opacity="0.45" />
-                  <text x="864" y="449" textAnchor="middle" fontSize="8" fill="#14532D">
-                    NO / C / NC kontakları (pompa, motor için)
-                  </text>
+                  {/* Röle kontak klemensleri (NO / C / NC) — bu kablolamada kullanılmaz */}
+                  <g opacity="0.5" data-testid="relay-contact-blocks">
+                    {RL_CONTACT_LABELS.map((labels, k) => {
+                      const left = 748 + k * 80;
+                      return (
+                        <g key={`contacts-${k}`}>
+                          <rect x={left} y="449" width="72" height="11" rx="2" fill="#22C55E" stroke="#15803D" />
+                          {labels.map((l, i) => {
+                            const cx = left + 4 + i * 8;
+                            return (
+                              <g key={`${k}-${i}`}>
+                                <rect x={cx - 2.5} y="452" width="5" height="5" fill="#14532D" />
+                                <text x={cx + 2} y="446" fontSize="5.5" textAnchor="start" transform={`rotate(-90 ${cx + 2} 446)`} fill="#0F172A">
+                                  {l}
+                                </text>
+                              </g>
+                            );
+                          })}
+                        </g>
+                      );
+                    })}
+                    <text x="864" y="470" textAnchor="middle" fontSize="7" fill="#14532D">
+                      Röle kontakları — bu kablolamada kullanılmaz
+                    </text>
+                  </g>
                   {Array.from({ length: 8 }, (_, i) => {
                     const used = badgeByPin.has(`rl-Y${i}`);
                     return (
                       <g key={`relay-${i}`}>
-                        <circle cx={RL_X0 + i * RL_PITCH} cy="468" r="3.5" fill={used ? '#FACC15' : '#E2E8F0'} stroke="#94A3B8" />
-                        <rect x={RL_X0 + i * RL_PITCH - 8} y="478" width="16" height="34" rx="2" fill="#FB923C" stroke={used ? '#B45309' : '#C2410C'} strokeWidth={used ? 2 : 1} />
-                        <text x={RL_X0 + i * RL_PITCH} y="499" textAnchor="middle" fontSize="7" fill="#7C2D12">
+                        <circle cx={RL_X0 + i * RL_PITCH} cy="481" r="3.5" fill={used ? '#FACC15' : '#E2E8F0'} stroke="#94A3B8" />
+                        <rect x={RL_X0 + i * RL_PITCH - 8} y="490" width="16" height="34" rx="2" fill="#FB923C" stroke={used ? '#B45309' : '#C2410C'} strokeWidth={used ? 2 : 1} />
+                        <text x={RL_X0 + i * RL_PITCH} y="511" textAnchor="middle" fontSize="7" fill="#7C2D12">
                           {i}
                         </text>
                       </g>

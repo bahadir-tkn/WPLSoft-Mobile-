@@ -1392,6 +1392,57 @@ test('Wiring: Deney 5 and Deney 6 cable lists match the lab panel', () => {
   assert.equal(d6.connections[1].fromModule, '+24 VOLT DC');
 });
 
+test('Wiring: app cables plus the panel\'s internal links give exactly the nets of föy Şekil 4 (Deney 5) and the Deney 6 I/O list', () => {
+  // Föy Deney 5, Şekil 4 "PLC Bağlantı şeması", çizgi çizgi izlendi:
+  //   +24v (1. klemens) -> UP;  +24v (2. klemens) -> ALT/ORTA/ÜST sensörlerinin ortak üst ucu
+  //   GND -> s/s;  GND -> ZP (UP hattıyla kesişme köprülü, bağlantı yok)
+  //   sensör -> X0..X4;  Y1, Y2, Y3 -> P1, P2, P3 röle bobini; bobinlerin diğer ucu UP hattına (+24V)
+  // Deney 6 föyünde şema yok; yalnız G/Ç listesi var (X0 1 TL, X1 köpük, X2 su; Y1 köpük, Y2 su pompa).
+  // Föy elemanının paneldeki karşılığı:
+  const panelOf = (foy: string): string => {
+    if (foy === 'PSU +24V' || foy === 'SENSÖR ORTAK' || foy === 'BOBİN ORTAK') return '+24V';
+    if (foy === 'PSU GND') return '0V';
+    const sensor = /^SENSÖR (X\d)$/.exec(foy);
+    if (sensor) return `ANAHTAR / BUTON DEVRESİ ${sensor[1]}`;
+    const coil = /^BOBİN (Y\d)$/.exec(foy);
+    if (coil) return `RÖLE DEVRESİ ${coil[1]}`;
+    const plc = /^PLC (S\/S|X\d)$/.exec(foy);
+    if (plc) return `PLC GİRİŞLER ${plc[1]}`;
+    return `PLC ÇIKIŞLAR ${foy.replace('PLC ', '')}`;
+  };
+  const foyNets = (xs: string[], ys: string[]) => [
+    ['PSU +24V', 'PLC UP', 'SENSÖR ORTAK', 'BOBİN ORTAK'],
+    ['PSU GND', 'PLC S/S', 'PLC ZP'],
+    ...xs.map((x) => [`SENSÖR ${x}`, `PLC ${x}`]),
+    ...ys.map((y) => [`PLC ${y}`, `BOBİN ${y}`]),
+  ];
+  const norm = (nets: string[][]) =>
+    nets.map((n) => [...new Set(n)].sort().join(' | ')).sort();
+
+  const appNets = (templateId: Parameters<typeof getTemplateById>[0]) => {
+    const plan = analyzeProgramWiring(getTemplateById(templateId).buildProgram('DVP-SX2'));
+    const parent = new Map<string, string>();
+    const find = (a: string): string => {
+      if (!parent.has(a)) parent.set(a, a);
+      const p = parent.get(a)!;
+      return p === a ? a : find(p);
+    };
+    const node = (module: string, terminal: string) =>
+      module === '+24 VOLT DC' ? '+24V' : module === 'GROUND' ? '0V' : `${module} ${terminal}`;
+    for (const c of plan.connections) {
+      parent.set(find(node(c.fromModule, c.fromTerminal)), find(node(c.toModule, c.toTerminal)));
+    }
+    const groups = new Map<string, string[]>();
+    for (const n of parent.keys()) groups.set(find(n), [...(groups.get(find(n)) ?? []), n]);
+    return [...groups.values()];
+  };
+
+  const expected5 = norm(foyNets(['X0', 'X1', 'X2', 'X3', 'X4'], ['Y1', 'Y2', 'Y3']).map((n) => n.map(panelOf)));
+  assert.deepEqual(norm(appNets('deney5-dalgic-pompa')), expected5);
+  const expected6 = norm(foyNets(['X0', 'X1', 'X2'], ['Y1', 'Y2']).map((n) => n.map(panelOf)));
+  assert.deepEqual(norm(appNets('deney6-su-kopuk')), expected6);
+});
+
 test('Phase 7 WiringAnalyzer: Detects SX2 Analog D1110 (AD0) purple wires', () => {
   const analogProg = getTemplateById('sx2-analog-temp').buildProgram('DVP-SX2');
   const plan = analyzeProgramWiring(analogProg);
