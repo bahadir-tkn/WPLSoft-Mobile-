@@ -36,7 +36,7 @@ Merdiven (Ladder) diyagramı çizer, devreyi PLC'ye yüklemeden önce ekranda ç
   açıklama listesini kopyalayıp WPLSoft'taki aygıt açıklamalarına girebilirsiniz.
 - **Kablo bağlantı rehberi:** Hangi kablonun PLC'nin hangi ucuna takılacağını adım adım gösterir.
 - **Hazır örnekler:** Mühürleme (start-stop), yıldız-üçgen, ileri-geri, trafik lambası gibi devreleri tek dokunuşla açın.
-- **Laboratuvar deneyleri:** Şablonlar → **Deneyler** sekmesinde Deney 4 (Çamaşır Makinesi), Deney 5 (Dalgıç Pompa) ve Deney 6 (Su–Köpük) föydeki diyagramlarla hazır gelir.
+- **Laboratuvar deneyleri:** Şablonlar → **Deneyler** sekmesinde Deney 4 (Çamaşır Makinesi), Deney 5 (Dalgıç Pompa), Deney 6 (Su–Köpük) ve Deney 7 (Taşıt Kantar) föydeki diyagramlarla hazır gelir.
 
 ## Ders Kitabıyla Uyum
 

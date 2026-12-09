@@ -77,6 +77,22 @@ test('.dvp: refuses models and instructions whose encoding is not verified', () 
   assert.throws(() => encodeInstruction('LD', ['M2048']));
 });
 
+test('.dvp: Deney 7 template is fully encodable with WPLSoft step addresses', () => {
+  const program = getTemplateById('deney7-tasit-kantar').buildProgram('DVP-SX2');
+  const compiled = compileLadderToIl(program);
+  const { words, errors } = encodeProgramWords(compiled);
+  assert.deepEqual(errors, []);
+  assert.equal(words.length, 66);
+  assert.deepEqual(
+    compiled.instructions.map((i) => i.stepAddress),
+    [0, 1, 6, 7, 8, 9, 14, 15, 16, 19, 20, 25, 26, 33, 34, 41, 42, 49, 50, 57, 58, 65]
+  );
+  const res = buildDvpFile(program, compiled);
+  assert.equal(res.ok, true, res.errors.join(', '));
+  const text = Buffer.from(res.bytes!).toString('latin1');
+  assert.ok(text.includes(Buffer.from(encodeCp1254('D17$&Genel Toplam\n')).toString('latin1')));
+});
+
 test('.dvp: Deney 6 template produces the same program and comments as the file WPLSoft saved for it', () => {
   const program = getTemplateById('deney6-su-kopuk').buildProgram('DVP-SX2');
   const compiled = compileLadderToIl(program);
