@@ -245,6 +245,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
             <button
               type="button"
               role="tab"
+              data-testid="dm-tab-io"
               aria-selected={activeTab === 'io'}
               onClick={() => {
                 setActiveTab('io');
@@ -281,6 +282,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
             <button
               type="button"
               role="tab"
+              data-testid="dm-tab-registers"
               aria-selected={activeTab === 'registers'}
               onClick={() => {
                 setActiveTab('registers');
@@ -845,8 +847,13 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                     >
                       <div className="flex items-center justify-between font-mono text-xs">
                         <span className="font-bold text-[#0B4EA2]">{addr}</span>
-                        <span className="font-bold text-[#0F172A]">{val}</span>
+                        <span data-testid={`register-value-${addr}`} className="font-bold text-[#0F172A]">
+                          {val}
+                        </span>
                       </div>
+                      {program.deviceComments[addr] && (
+                        <div className="text-[10px] text-[#475569] truncate">{program.deviceComments[addr]}</div>
+                      )}
                       <div className="flex items-center gap-1">
                         <input
                           type="number"

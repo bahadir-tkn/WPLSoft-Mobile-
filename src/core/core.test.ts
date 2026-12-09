@@ -473,8 +473,8 @@ test('Simulator: LDP rising-edge MOV K100 D0 and LD>= D0 K50 comparison energize
   assert.equal(state.outputs['Y3'], false);
 });
 
-test('Templates: All 10 industrial, textbook & experiment templates compile cleanly with zero errors/warnings and no line numbers', () => {
-  assert.equal(INDUSTRIAL_TEMPLATES.length, 10);
+test('Templates: All 11 industrial, textbook & experiment templates compile cleanly with zero errors/warnings and no line numbers', () => {
+  assert.equal(INDUSTRIAL_TEMPLATES.length, 11);
   for (const tpl of INDUSTRIAL_TEMPLATES) {
     const targetModel = tpl.requiredModel ?? 'DVP-14SS2';
     const program = tpl.buildProgram(targetModel);
@@ -3001,6 +3001,65 @@ test('Experiments: Deney 4 washing machine runs water → heat → detergent →
   assert.equal(state.counters.C0?.currentValue, 4);
   assert.equal(state.relays.M0, false, 'machine stopped');
   assert.equal(state.relays.M16, true);
+});
+
+test('Experiments: Deney 7 (taşıt kantar) is föy Şekil 3 and gives the föy table values', () => {
+  const program = getTemplateById('deney7-tasit-kantar').buildProgram('DVP-SX2');
+  const compiled = compileLadderToIl(program);
+  assert.deepEqual(compiled.diagnostics, []);
+  // Föy Şekil 3, yukarıdan aşağı:
+  assert.equal(
+    compiled.rawIlText.trim(),
+    [
+      'LD M1002', 'MOV K3 D10',
+      'LD X0', 'SET M0',
+      'LD M0', 'MOV K5000 D11',
+      'LD X1', 'SET M1', 'RST M0',
+      'LD M1', 'MOV K4500 D12',
+      'LD M1', 'SUB D11 D12 D13',
+      'LD M1', 'MUL D10 D13 D14',
+      'LD M1', 'MUL D14 K18 D15',
+      'LD M1', 'DIV D15 K100 D16',
+      'LD M1', 'ADD D14 D16 D17',
+      'END',
+    ].join('\n')
+  );
+  // 10 ağ + END; X1 ağında RST M0 kolu X1'in hemen sağından iner.
+  assert.equal(program.rungs.length, 11);
+  const x1Rung = program.rungs[3];
+  assert.equal(x1Rung.rows.length, 2);
+  assert.equal(x1Rung.rows[0][0].branchDown, true);
+  assert.deepEqual(
+    x1Rung.rows[1].slice(1, LADDER_COIL_COLUMN).map((c) => c.element.kind),
+    Array(LADDER_COIL_COLUMN - 1).fill('HLINE')
+  );
+
+  const D = (s: ReturnType<typeof createInitialSimState>) =>
+    Object.fromEntries(['D10', 'D11', 'D12', 'D13', 'D14', 'D15', 'D16', 'D17'].map((k) => [k, s.registers[k] ?? 0]));
+  let s = executeScanCycle(program, createInitialSimState(), 20);
+  assert.deepEqual(D(s), { D10: 3, D11: 0, D12: 0, D13: 0, D14: 0, D15: 0, D16: 0, D17: 0 });
+  s = executeScanCycle(program, { ...s, inputs: { X0: true } }, 20);
+  assert.equal(s.relays.M0, true);
+  assert.deepEqual(D(s), { D10: 3, D11: 5000, D12: 0, D13: 0, D14: 0, D15: 0, D16: 0, D17: 0 });
+  s = executeScanCycle(program, { ...s, inputs: { X0: false } }, 20);
+  s = executeScanCycle(program, { ...s, inputs: { X1: true } }, 20);
+  const table = { D10: 3, D11: 5000, D12: 4500, D13: 500, D14: 1500, D15: 27000, D16: 270, D17: 1770 };
+  assert.deepEqual(D(s), table);
+  assert.equal(s.relays.M0, false);
+  assert.equal(s.relays.M1, true);
+  for (let i = 0; i < 20; i += 1) s = executeScanCycle(program, { ...s, inputs: {} }, 20);
+  assert.deepEqual(D(s), table, 'values stay the same on every later scan');
+
+  // Föyde kablolama yok (yalnız simülasyon); uygulama yalnız X0, X1 ve S/S kablolarını gösterir.
+  const wiring = analyzeProgramWiring(program);
+  assert.deepEqual(
+    wiring.connections.map((c) => `${c.fromModule} ${c.fromTerminal} -> ${c.toModule} ${c.toTerminal}`),
+    [
+      'GROUND herhangi bir klemens -> PLC GİRİŞLER S/S',
+      'ANAHTAR / BUTON DEVRESİ X0 -> PLC GİRİŞLER X0',
+      'ANAHTAR / BUTON DEVRESİ X1 -> PLC GİRİŞLER X1',
+    ]
+  );
 });
 
 test('Compiler warns when a drawn contact is not connected to any output (it would be silently dropped)', () => {

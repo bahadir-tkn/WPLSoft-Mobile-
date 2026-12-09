@@ -431,6 +431,35 @@ test.describe('Desktop (1440x900) — WPLSoft Mobile Full Verification', () => {
     errors.assertZeroErrors();
   });
 
+  test('Deney 7 template (taşıt kantar) computes the föy table in the simulator', async ({ page }) => {
+    const errors = attachErrorCollectors(page);
+    await page.getByTestId('open-templates-btn').click();
+    await page.getByTestId('tpl-filter-experiment').click();
+    await page.getByTestId('load-template-deney7-tasit-kantar').click();
+    await expect(page.getByTestId('il-code-list')).toContainText(/DIV\s*D15\s*K100\s*D16/);
+    await page.getByTestId('toggle-online-btn').click();
+    await page.getByTestId('dm-tab-registers').click();
+    await expect(page.getByTestId('register-value-D10')).toHaveText('3');
+    await expect(page.getByTestId('register-value-D11')).toHaveText('0');
+    await page.getByTestId('dm-tab-io').click();
+    await page.getByTestId('input-btn-X0').click();
+    await page.getByTestId('input-btn-X0').click();
+    await page.getByTestId('dm-tab-registers').click();
+    await expect(page.getByTestId('register-value-D11')).toHaveText('5000');
+    await expect(page.getByTestId('register-value-D17')).toHaveText('0');
+    await page.getByTestId('dm-tab-io').click();
+    await page.getByTestId('input-btn-X1').click();
+    await page.getByTestId('dm-tab-registers').click();
+    const expected: Record<string, string> = {
+      D10: '3', D11: '5000', D12: '4500', D13: '500', D14: '1500', D15: '27000', D16: '270', D17: '1770',
+    };
+    for (const [reg, value] of Object.entries(expected)) {
+      await expect(page.getByTestId(`register-value-${reg}`)).toHaveText(value);
+    }
+    await expect(page.getByTestId('register-D17')).toContainText('Genel Toplam');
+    errors.assertZeroErrors();
+  });
+
   test('WPLSoft .dvp export downloads a project file for DVP-SX2', async ({ page }) => {
     const errors = attachErrorCollectors(page);
     await page.getByTestId('open-templates-btn').click();

@@ -13,7 +13,8 @@ export type TemplateId =
   | 'sx2-analog-temp'
   | 'deney4-camasir-makinesi'
   | 'deney5-dalgic-pompa'
-  | 'deney6-su-kopuk';
+  | 'deney6-su-kopuk'
+  | 'deney7-tasit-kantar';
 
 export type TemplateCategory = 'classic' | 'textbook' | 'experiment';
 
@@ -811,6 +812,52 @@ function buildDeney6Program(model: PlcModelId): LadderProgram {
   });
 }
 
+// Deney 7 — PLC ile Taşıt Kantar Uygulaması (Şekil 3)
+// MUL 16 bit çarpımı 32 bit olarak D ve D+1'e, DIV bölümü D'ye ve kalanı D+1'e yazar.
+// Bu yüzden ara adımlar D15, D16 ve D17'yi geçici olarak değiştirir; tarama sonunda değerler
+// föydeki tabloyla aynıdır (D13=500, D14=1500, D15=27000, D16=270, D17=1770).
+const DENEY7_IL = [
+  'LD M1002',
+  'MOV K3 D10',
+  'LD X0',
+  'SET M0',
+  'LD M0',
+  'MOV K5000 D11',
+  'LD X1',
+  'SET M1',
+  'RST M0',
+  'LD M1',
+  'MOV K4500 D12',
+  'LD M1',
+  'SUB D11 D12 D13',
+  'LD M1',
+  'MUL D10 D13 D14',
+  'LD M1',
+  'MUL D14 K18 D15',
+  'LD M1',
+  'DIV D15 K100 D16',
+  'LD M1',
+  'ADD D14 D16 D17',
+  'END',
+].join('\n');
+
+function buildDeney7Program(model: PlcModelId): LadderProgram {
+  return buildFromIl(DENEY7_IL, model, 'Deney7_Tasit_Kantar', {
+    X0: 'Dolu Butonu',
+    X1: 'Boş Butonu',
+    M0: 'Dolu Tartım',
+    M1: 'Boş Tartım ve Hesap',
+    D10: 'Elma Kg Birim Fiyatı',
+    D11: 'Kamyon Dolu Kantar',
+    D12: 'Kamyon Boş Kantar',
+    D13: 'Kamyon Elma Ağırlık',
+    D14: 'Elma Toplam Fiyat',
+    D15: '%18 KDV Hesap (x18)',
+    D16: '%18 KDV Tutarı (/100)',
+    D17: 'Genel Toplam',
+  });
+}
+
 export const INDUSTRIAL_TEMPLATES: IndustrialTemplateMeta[] = [
   {
     id: 'start-stop',
@@ -978,6 +1025,23 @@ export const INDUSTRIAL_TEMPLATES: IndustrialTemplateMeta[] = [
       { address: 'T1 / T2 / C0', role: '15 sn / 25 sn / 50 adet' },
     ],
     buildProgram: buildDeney6Program,
+  },
+  {
+    id: 'deney7-tasit-kantar',
+    category: 'experiment',
+    referenceTag: 'Deney 7',
+    title: 'Deney 7: PLC ile Taşıt Kantar Uygulaması',
+    subtitle: 'MOV, ADD, SUB, MUL ve DIV ile net ağırlık, fiyat ve %18 KDV hesabı',
+    difficulty: 'Orta',
+    description:
+      'İlk taramada (M1002) elmanın kg fiyatı D10 = 3 yazılır. Dolu butonu (X0) M0’ı kurar ve dolu kantar D11 = 5000 kg yazılır. Boş butonu (X1) M1’i kurup M0’ı sıfırlar; boş kantar D12 = 4500 kg yazılır ve hesap yapılır: D13 = D11 − D12 = 500 kg, D14 = D10 × D13 = 1500 TL, D15 = D14 × 18 = 27000, D16 = D15 / 100 = 270 TL (KDV), D17 = D14 + D16 = 1770 TL. Simülasyonda önce X0’a, sonra X1’e basın ve D10–D17’yi izleyin. Föydeki Şekil 3 diyagramıyla aynıdır; deney yalnız simülasyonda yapılır.',
+    ioSummary: [
+      { address: 'X0 / X1', role: 'Dolu / Boş butonu' },
+      { address: 'D10', role: 'Elma kg birim fiyatı' },
+      { address: 'D11 / D12 / D13', role: 'Dolu / Boş kantar / Net elma (kg)' },
+      { address: 'D14 / D16 / D17', role: 'Elma fiyatı / %18 KDV / Genel toplam (TL)' },
+    ],
+    buildProgram: buildDeney7Program,
   },
 ];
 
