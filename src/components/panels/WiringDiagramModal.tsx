@@ -708,6 +708,14 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, 
                         <span className={`text-[10px] font-semibold ${isChecked ? 'text-[#007A33]' : style.text}`}>
                           {isChecked ? 'Takıldı ✓' : conn.colorLabel}
                         </span>
+                        {conn.optional && (
+                          <span
+                            data-testid={`wiring-optional-${conn.id}`}
+                            className="ml-2 inline-block rounded border border-[#CBD5E1] bg-[#F1F5F9] px-1.5 text-[10px] font-semibold text-[#475569]"
+                          >
+                            isteğe bağlı
+                          </span>
+                        )}
                       </div>
                     </button>
                   );
