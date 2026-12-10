@@ -3050,16 +3050,24 @@ test('Experiments: Deney 7 (taşıt kantar) is föy Şekil 3 and gives the föy 
   for (let i = 0; i < 20; i += 1) s = executeScanCycle(program, { ...s, inputs: {} }, 20);
   assert.deepEqual(D(s), table, 'values stay the same on every later scan');
 
-  // Föyde kablolama yok (yalnız simülasyon); uygulama yalnız X0, X1 ve S/S kablolarını gösterir.
+  // Föyde kablolama yok (yalnız simülasyon). Y çıkışı olmadığı için UP/ZP gerekmez ama föy Şekil 4'teki
+  // standart bağlantı olarak "isteğe bağlı" gösterilir; diğer kablolar zorunludur.
   const wiring = analyzeProgramWiring(program);
   assert.deepEqual(
-    wiring.connections.map((c) => `${c.fromModule} ${c.fromTerminal} -> ${c.toModule} ${c.toTerminal}`),
+    wiring.connections.map(
+      (c) => `${c.fromModule} ${c.fromTerminal} -> ${c.toModule} ${c.toTerminal}${c.optional ? ' (isteğe bağlı)' : ''}`
+    ),
     [
       'GROUND herhangi bir klemens -> PLC GİRİŞLER S/S',
+      '+24 VOLT DC herhangi bir klemens -> PLC ÇIKIŞLAR UP (isteğe bağlı)',
+      'GROUND herhangi bir klemens -> PLC ÇIKIŞLAR ZP (isteğe bağlı)',
       'ANAHTAR / BUTON DEVRESİ X0 -> PLC GİRİŞLER X0',
       'ANAHTAR / BUTON DEVRESİ X1 -> PLC GİRİŞLER X1',
     ]
   );
+  // Çıkışı olan deneylerde UP/ZP zorunludur.
+  const d5 = analyzeProgramWiring(getTemplateById('deney5-dalgic-pompa').buildProgram('DVP-SX2'));
+  assert.equal(d5.connections.some((c) => c.optional), false);
 });
 
 test('Compiler warns when a drawn contact is not connected to any output (it would be silently dropped)', () => {

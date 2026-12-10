@@ -28,6 +28,8 @@ export interface WiringConnection {
   deviceAddress?: string;
   deviceComment?: string;
   description: string;
+  /** Programın çalışması için gerekmeyen ama föydeki standart bağlantı olan kablo (ör. çıkışsız programda UP/ZP). */
+  optional?: boolean;
   /** Terminal IDs used by the SVG schematic for clean path routing & pin highlighting */
   fromPinId: string;
   toPinId: string;
@@ -295,7 +297,12 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
     });
   }
 
-  if (needsOutputPower) {
+  // UP/ZP yalnız Y çıkışlarını besler. Çıkışsız programda (ör. Deney 7) gerekmez; yine de föy Şekil 4'teki
+  // standart bağlantı olduğu için listede "isteğe bağlı" olarak gösterilir.
+  if (needsOutputPower || needsInputPower) {
+    const optional = !needsOutputPower;
+    const optionalNote =
+      ' Bu programda Y çıkışı olmadığı için bu kablo çalışma için gerekmez; föydeki standart bağlantı olduğu için takmanız doğrudur ve zarar vermez.';
     pushConn({
       id: 'pwr-plc-up',
       category: 'power',
@@ -305,7 +312,8 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
       fromTerminal: 'herhangi bir klemens',
       toModule: 'PLC ÇIKIŞLAR',
       toTerminal: 'UP',
-      description: 'Çıkış transistörlerinin besleme ucu (+24V).',
+      description: `Çıkış transistörlerinin besleme ucu (+24V).${optional ? optionalNote : ''}`,
+      optional,
       fromPinId: 'v24-0',
       toPinId: 'plcout-UP',
     });
@@ -318,7 +326,8 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
       fromTerminal: 'herhangi bir klemens',
       toModule: 'PLC ÇIKIŞLAR',
       toTerminal: 'ZP',
-      description: 'Çıkışların 0V ucu. UP ile ZP\'yi ters bağlamayın.',
+      description: `Çıkışların 0V ucu. UP ile ZP'yi ters bağlamayın.${optional ? optionalNote : ''}`,
+      optional,
       fromPinId: 'gnd-1',
       toPinId: 'plcout-ZP',
     });
