@@ -53,6 +53,10 @@ const RL_CONTACT_LABELS = [
   ['NO6', 'C6', 'NC6', 'NO7', 'C7', 'NC7', 'NA', 'NA', 'NA'],
 ];
 const AD_LABELS = ['V0+', 'I0+', 'VI0-', 'V1+', 'I1+', 'VI1-', 'V2+', 'I2+', 'VI2-'];
+/** LM35 sensörü (föy Deney 8 Şekil 8.14): bacak 1 = +Vs, 2 = Vout, 3 = GND. Kanal başına bir sembol. */
+const LM35_LEG_PITCH = 22;
+const LM35_LEG_LEN = 44;
+const lm35Origin = (ch: number): Pin => ({ x: 112 + (ch % 2) * 90, y: 494 + Math.floor(ch / 2) * 72 });
 
 function buildPins(): Record<string, Pin> {
   const pins: Record<string, Pin> = {};
@@ -78,6 +82,12 @@ function buildPins(): Record<string, Pin> {
   for (let ch = 0; ch < 4; ch += 1) {
     pins[`src-plus-${ch}`] = { x: 150, y: 470 + ch * 30 };
     pins[`src-minus-${ch}`] = { x: 150, y: 482 + ch * 30 };
+    const o = lm35Origin(ch);
+    pins[`lm35-vs-${ch}`] = { x: o.x, y: o.y };
+    pins[`lm35-vout-${ch}`] = { x: o.x, y: o.y + LM35_LEG_PITCH };
+    pins[`lm35-gnd-${ch}`] = { x: o.x, y: o.y + 2 * LM35_LEG_PITCH };
+    // Aynı GND bacağına takılan ikinci kablo (A/D VIn-) için bacağın gövdeye yakın noktası
+    pins[`lm35-gndb-${ch}`] = { x: o.x + 24, y: o.y + 2 * LM35_LEG_PITCH };
   }
   return pins;
 }
@@ -177,6 +187,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, 
     if (pinId.startsWith('sw-')) return { x: -62, y: 0 };
     if (pinId.startsWith('rl-')) return { x: 0, y: -24 };
     if (pinId.startsWith('ad-')) return { x: 26, y: 0 };
+    if (pinId.startsWith('lm35-gndb-')) return { x: 0, y: 17 };
     return { x: -16, y: 0 };
   };
 
@@ -512,9 +523,53 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, 
                     RÖLE DEVRESİ
                   </text>
 
+                  {/* LM35 sıcaklık sensörü (föy Şekil 8.10 a / 8.14) */}
+                  {plan.connections
+                    .filter((c) => c.id.startsWith('lm35-vs-'))
+                    .map((c) => {
+                      const ch = Number(c.id.slice('lm35-vs-'.length));
+                      const o = lm35Origin(ch);
+                      const bodyX = o.x + LM35_LEG_LEN;
+                      const top = o.y - 10;
+                      const bottom = o.y + 2 * LM35_LEG_PITCH + 10;
+                      const r = (bottom - top) / 2;
+                      const legs: Array<[string, string]> = [
+                        [`lm35-vs-${ch}`, '+Vs'],
+                        [`lm35-vout-${ch}`, 'Vout'],
+                        [`lm35-gnd-${ch}`, 'GND'],
+                      ];
+                      return (
+                        <g key={`lm35-${ch}`} data-testid={`wiring-lm35-${ch}`}>
+                          {legs.map(([pid, name], i) => {
+                            const y = o.y + i * LM35_LEG_PITCH;
+                            return (
+                              <g key={pid}>
+                                <line x1={o.x} y1={y} x2={bodyX} y2={y} stroke="#64748B" strokeWidth="2.5" />
+                                <circle cx={o.x} cy={y} r="3.5" fill={badgeByPin.has(pid) ? '#FDE68A' : '#94A3B8'} stroke="#475569" />
+                                <text x={o.x + 12} y={y - 4} fontSize="7.5" fill="#334155">
+                                  {name} ({i + 1})
+                                </text>
+                              </g>
+                            );
+                          })}
+                          <path
+                            d={`M ${bodyX} ${top} H ${bodyX + 10} A ${r} ${r} 0 0 1 ${bodyX + 10} ${bottom} H ${bodyX} Z`}
+                            fill="#1F2937"
+                            stroke="#0F172A"
+                          />
+                          <text x={bodyX + 20} y={o.y + LM35_LEG_PITCH + 3} textAnchor="middle" fontSize="9" fontWeight="700" fill="#FFFFFF">
+                            LM35
+                          </text>
+                          <text x={bodyX + 20} y={o.y + LM35_LEG_PITCH + 14} textAnchor="middle" fontSize="7" fill="#CBD5E1">
+                            AD{ch}
+                          </text>
+                        </g>
+                      );
+                    })}
+
                   {/* Analog kaynak uçları */}
                   {plan.connections
-                    .filter((c) => c.category === 'analog')
+                    .filter((c) => c.category === 'analog' && c.fromPinId.startsWith('src-'))
                     .map((c) => {
                       const p = PINS[c.fromPinId];
                       return p ? (

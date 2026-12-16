@@ -86,6 +86,84 @@ function parseOctalIoAddress(raw: string): { prefix: 'X' | 'Y'; normalized: stri
   };
 }
 
+/** Kanal açıklaması LM35 diyorsa (ör. Deney 8 "AD0 (LM35)") kaynak, LM35 sıcaklık sensörüdür. */
+function isLm35Channel(ai: UsedDeviceTerminal): boolean {
+  return /\bLM ?35\b/i.test(ai.comment ?? '');
+}
+
+/**
+ * LM35 bağlantısı, föy Deney 8 Şekil 8.10 (a) ve Şekil 8.14 ile aynı:
+ * +24v -> LM35 +Vs, LM35 Vout -> V0+, LM35 GND -> VI0- ve GND.
+ * Bacak numaraları LM35 veri sayfasındaki gibidir: 1 = +Vs, 2 = Vout, 3 = GND.
+ */
+function pushLm35Wires(
+  pushConn: (conn: Omit<WiringConnection, 'stepNumber'>) => void,
+  ai: UsedDeviceTerminal
+) {
+  const ch = ai.index;
+  pushConn({
+    id: `lm35-vs-${ch}`,
+    category: 'power',
+    color: 'red',
+    colorLabel: '+24V',
+    fromModule: '+24 VOLT DC',
+    fromTerminal: 'herhangi bir klemens',
+    toModule: 'LM35',
+    toTerminal: '+Vs (1. bacak)',
+    deviceAddress: ai.address,
+    deviceComment: ai.comment,
+    description:
+      "LM35 sıcaklık sensörünün beslemesi (föy: +24v → LM35). +24V'u Vout ya da GND bacağına takmayın; sensör bozulabilir.",
+    fromPinId: `v24-${1 + ch}`,
+    toPinId: `lm35-vs-${ch}`,
+  });
+  pushConn({
+    id: `ai-vplus-${ch}`,
+    category: 'analog',
+    color: 'purple',
+    colorLabel: 'Analog',
+    fromModule: 'LM35',
+    fromTerminal: 'Vout (2. bacak)',
+    toModule: 'A/D',
+    toTerminal: `V${ch}+`,
+    deviceAddress: ai.address,
+    deviceComment: ai.comment,
+    description: `LM35 çıkışı: 10 mV/°C. PLC 5 mV/birim ölçer, bu yüzden ${ai.address} / 2 = sıcaklık (°C).`,
+    fromPinId: `lm35-vout-${ch}`,
+    toPinId: `ad-V${ch}+`,
+  });
+  pushConn({
+    id: `ai-vminus-${ch}`,
+    category: 'analog',
+    color: 'purple',
+    colorLabel: 'Analog',
+    fromModule: 'LM35',
+    fromTerminal: 'GND (3. bacak)',
+    toModule: 'A/D',
+    toTerminal: `VI${ch}-`,
+    deviceAddress: ai.address,
+    deviceComment: ai.comment,
+    description: `${ai.address} kanalının − (ortak) ucu LM35'in GND bacağına bağlanır.`,
+    fromPinId: `lm35-gndb-${ch}`,
+    toPinId: `ad-VI${ch}-`,
+  });
+  pushConn({
+    id: `lm35-gnd-${ch}`,
+    category: 'ground',
+    color: 'blue',
+    colorLabel: 'GROUND (0V)',
+    fromModule: 'GROUND',
+    fromTerminal: 'herhangi bir klemens',
+    toModule: 'LM35',
+    toTerminal: 'GND (3. bacak)',
+    deviceAddress: ai.address,
+    deviceComment: ai.comment,
+    description: `LM35'in 0V ucu. GND bacağı hem VI${ch}- klemensine hem GROUND'a bağlıdır (föy Şekil 8.14).`,
+    fromPinId: `gnd-${2 + ch}`,
+    toPinId: `lm35-gnd-${ch}`,
+  });
+}
+
 /**
  * Inspects any LadderProgram and lists the patch cables for the BETİ Delta PLC training panel
  * (DVP-20SX2, transistor outputs) used in the lab, matching the lab sheets (Şekil 4):
@@ -378,6 +456,10 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
   // 4) Analog girişler (A/D): kaynağın + ucu -> Vn+, - ucu -> VIn-
   for (const ai of onboardAnalogs) {
     const ch = ai.index;
+    if (isLm35Channel(ai)) {
+      pushLm35Wires(pushConn, ai);
+      continue;
+    }
     pushConn({
       id: `ai-vplus-${ch}`,
       category: 'analog',
