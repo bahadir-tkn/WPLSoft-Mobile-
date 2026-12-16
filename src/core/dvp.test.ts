@@ -93,6 +93,30 @@ test('.dvp: Deney 7 template is fully encodable with WPLSoft step addresses', ()
   assert.ok(text.includes(Buffer.from(encodeCp1254('D17$&Genel Toplam\n')).toString('latin1')));
 });
 
+test('.dvp: Deney 8 template is fully encodable with WPLSoft step addresses (AND=, INC, D1110/D1115/D1062, M1013/M1014)', () => {
+  const program = getTemplateById('deney8-kurutma-firini').buildProgram('DVP-SX2');
+  const compiled = compileLadderToIl(program);
+  const { words, errors } = encodeProgramWords(compiled);
+  assert.deepEqual(errors, []);
+  assert.equal(words.length, 83);
+  assert.equal(compiled.stepCount, 83);
+  assert.deepEqual(
+    compiled.instructions.map((i) => i.stepAddress),
+    [
+      0, 1, 6, 11, 12, 13, 16, 21, 22, 25, 26, 31, 38, 39, 44, 45, 50, 51, 52, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67,
+      68, 71, 72, 77, 80, 81, 82,
+    ]
+  );
+  // D1110 = 2220 = 0x08AC -> düşük/yüksek bayt (D500 ile doğrulanan biçim)
+  assert.deepEqual(encodeInstruction('MOV', ['D1110', 'D100']).slice(1, 3), [0x86ac, 0x8608]);
+  const res = buildDvpFile(program, compiled);
+  assert.equal(res.ok, true, res.errors.join(', '));
+  const text = Buffer.from(res.bytes!).toString('latin1');
+  for (const line of ['D100$&LM35 Sıcaklık Değeri\n', 'X2$&30 Derece Seçici Anahtar\n', 'Y2$&BUZZER Sesli Uyarı\n']) {
+    assert.ok(text.includes(Buffer.from(encodeCp1254(line)).toString('latin1')), line);
+  }
+});
+
 test('.dvp: Deney 6 template produces the same program and comments as the file WPLSoft saved for it', () => {
   const program = getTemplateById('deney6-su-kopuk').buildProgram('DVP-SX2');
   const compiled = compileLadderToIl(program);

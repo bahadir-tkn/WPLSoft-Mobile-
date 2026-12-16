@@ -460,6 +460,58 @@ test.describe('Desktop (1440x900) — WPLSoft Mobile Full Verification', () => {
     errors.assertZeroErrors();
   });
 
+  test('Deney 8 template (kurutma fırını): LM35 wiring and AD0 temperature control in the simulator', async ({ page }) => {
+    const errors = attachErrorCollectors(page);
+    await page.getByTestId('open-templates-btn').click();
+    await page.getByTestId('tpl-filter-experiment').click();
+    await page.getByTestId('load-template-deney8-kurutma-firini').click();
+    await expect(page.locator('#plc-model-select')).toHaveValue('DVP-SX2');
+    const il = page.getByTestId('il-code-list');
+    await expect(il).toContainText(/DIV\s*D100\s*K2\s*D100/);
+    await expect(il).toContainText(/AND=\s*K120\s*D0/);
+
+    // Kablolama: föy Şekil 8.14'teki LM35 bağlantısı
+    await page.getByTestId('open-wiring-btn').click();
+    await expect(page.getByTestId('wiring-lm35-0')).toBeVisible();
+    await expect(page.getByTestId('wiring-progress-count')).toContainText('0 / 15');
+    const steps = page.locator('[data-testid^="wiring-step-"]');
+    await expect(steps.nth(12)).toContainText('LM35 Vout (2. bacak)');
+    await expect(steps.nth(12)).toContainText('V0+');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('beti-wiring-svg')).toBeHidden();
+
+    await page.getByTestId('toggle-online-btn').click();
+    const led = (y: string) => page.getByTestId(`output-led-${y}`);
+    // 25 °C (D1110 = 50), BAŞLA, 30 °C seçili -> ısıtıcı ve lamba açık
+    await page.getByTestId('dm-tab-sx2').click();
+    await page.getByTestId('analog-slider-D1110').fill('50');
+    await expect(page.getByTestId('analog-value-D1110')).toHaveText('50');
+    await page.getByTestId('dm-tab-io').click();
+    await page.getByTestId('input-btn-X1').click();
+    await page.getByTestId('input-btn-X1').click();
+    await page.getByTestId('input-btn-X2').click();
+    await expect(led('Y0')).toHaveAttribute('aria-label', /ON/);
+    await expect(led('Y1')).toHaveAttribute('aria-label', /ON/);
+    await page.getByTestId('dm-tab-registers').click();
+    await expect(page.getByTestId('register-value-D100')).toHaveText('25');
+    await expect(page.getByTestId('register-D100')).toContainText('LM35 Sıcaklık Değeri');
+    // 30 °C (D1110 = 60) -> ısıtıcı kapanır
+    await page.getByTestId('dm-tab-sx2').click();
+    await page.getByTestId('analog-slider-D1110').fill('60');
+    await page.getByTestId('dm-tab-registers').click();
+    await expect(page.getByTestId('register-value-D100')).toHaveText('30');
+    await page.getByTestId('dm-tab-io').click();
+    await expect(led('Y0')).toHaveAttribute('aria-label', /OFF/);
+    // 60 °C seçilince yeniden ısıtır; DUR ile durur
+    await page.getByTestId('input-btn-X2').click();
+    await page.getByTestId('input-btn-X3').click();
+    await expect(led('Y0')).toHaveAttribute('aria-label', /ON/);
+    await page.getByTestId('input-btn-X0').click();
+    await expect(led('Y0')).toHaveAttribute('aria-label', /OFF/);
+    await expect(led('Y1')).toHaveAttribute('aria-label', /OFF/);
+    errors.assertZeroErrors();
+  });
+
   test('WPLSoft .dvp export downloads a project file for DVP-SX2', async ({ page }) => {
     const errors = attachErrorCollectors(page);
     await page.getByTestId('open-templates-btn').click();

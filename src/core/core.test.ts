@@ -473,8 +473,8 @@ test('Simulator: LDP rising-edge MOV K100 D0 and LD>= D0 K50 comparison energize
   assert.equal(state.outputs['Y3'], false);
 });
 
-test('Templates: All 11 industrial, textbook & experiment templates compile cleanly with zero errors/warnings and no line numbers', () => {
-  assert.equal(INDUSTRIAL_TEMPLATES.length, 11);
+test('Templates: All 12 industrial, textbook & experiment templates compile cleanly with zero errors/warnings and no line numbers', () => {
+  assert.equal(INDUSTRIAL_TEMPLATES.length, 12);
   for (const tpl of INDUSTRIAL_TEMPLATES) {
     const targetModel = tpl.requiredModel ?? 'DVP-14SS2';
     const program = tpl.buildProgram(targetModel);
@@ -3068,6 +3068,243 @@ test('Experiments: Deney 7 (taşıt kantar) is föy Şekil 3 and gives the föy 
   // Çıkışı olan deneylerde UP/ZP zorunludur.
   const d5 = analyzeProgramWiring(getTemplateById('deney5-dalgic-pompa').buildProgram('DVP-SX2'));
   assert.equal(d5.connections.some((c) => c.optional), false);
+});
+
+test('Experiments: Deney 8 (kurutma fırını) is föy Şekil 8.13 and behaves like the real PLC', () => {
+  const program = getTemplateById('deney8-kurutma-firini').buildProgram('DVP-SX2');
+  const compiled = compileLadderToIl(program);
+  assert.deepEqual(compiled.diagnostics, []);
+  // Föy Şekil 8.13, yukarıdan aşağı (WPLSoft'un bu çizim için yazdığı komut listesi):
+  assert.equal(
+    compiled.rawIlText.trim(),
+    [
+      'LD M1002', 'MOV K12 D1115', 'MOV K1 D1062',
+      'LD X1', 'SET M0', 'RST D0', 'ZRST Y0 Y2',
+      'LD X0', 'RST M0',
+      'LD M0', 'MOV D1110 D100', 'DIV D100 K2 D100',
+      'LD X2', 'AND< D100 K30', 'LD X3', 'AND< D100 K60', 'ORB', 'LD X4', 'AND< D100 K90', 'ORB', 'ANB',
+      'OUT Y0', 'OUT Y1',
+      'LD M0', 'AND M1014', 'MPS', 'LD X2', 'OR X3', 'OR X4', 'ANB', 'INC D0',
+      'MPP', 'AND= K120 D0', 'RST M0', 'AND M1013', 'SET Y2',
+      'END',
+    ].join('\n')
+  );
+  // Çizelge 8.3 ve diyagramdaki açıklamalar
+  assert.equal(program.deviceComments.X0, 'DUR Butonu');
+  assert.equal(program.deviceComments.X1, 'BAŞLA Butonu');
+  assert.equal(program.deviceComments.Y0, 'Fırın Isıtıcı');
+  assert.equal(program.deviceComments.Y1, 'Aydınlatma Lambası');
+  assert.equal(program.deviceComments.Y2, 'BUZZER Sesli Uyarı');
+  assert.equal(program.deviceComments.D100, 'LM35 Sıcaklık Değeri');
+  for (const text of Object.values(program.deviceComments)) assert.ok(text.length <= 24, text);
+
+  // Çizim: 5 ağ + END
+  assert.equal(program.rungs.length, 6);
+  const kind = (r: number, row: number, col: number) => program.rungs[r].rows[row][col].element;
+  const addr = (r: number, row: number, col: number) => (kind(r, row, col) as { address?: string }).address;
+  // X1: SET M0, RST D0, ZRST Y0 Y2 kolları X1'in hemen sağından iner.
+  assert.equal(program.rungs[1].rows.length, 3);
+  assert.equal(program.rungs[1].rows[0][0].branchDown, true);
+  assert.equal(program.rungs[1].rows[1][0].branchDown, true);
+  // M0: MOV, DIV ve üç karşılaştırma kolu M0'ın sağından; karşılaştırmaların çıkışı birleşir,
+  // Y0 X2 satırından, Y1 X3 satırından bu birleşme çizgisinden çıkar (föydeki gibi).
+  const r3 = program.rungs[3];
+  assert.equal(r3.rows.length, 5);
+  assert.deepEqual([0, 1, 2, 3].map((row) => r3.rows[row][0].branchDown), [true, true, true, true]);
+  assert.deepEqual([2, 3, 4].map((row) => addr(3, row, 1)), ['X2', 'X3', 'X4']);
+  assert.deepEqual(
+    [2, 3, 4].map((row) => {
+      const c = kind(3, row, 2) as { kind: string; operator?: string; operandA?: string; operandB?: string };
+      return `${c.kind} ${c.operator} ${c.operandA} ${c.operandB}`;
+    }),
+    ['COMPARE < D100 K30', 'COMPARE < D100 K60', 'COMPARE < D100 K90']
+  );
+  assert.equal(r3.rows[2][2].branchDown, true);
+  assert.equal(r3.rows[3][2].branchDown, true);
+  for (const row of [2, 3]) {
+    assert.deepEqual(r3.rows[row].slice(3, LADDER_COIL_COLUMN).map((c) => c.element.kind), Array(5).fill('HLINE'));
+    assert.equal(r3.rows[row][LADDER_COIL_COLUMN - 1].branchDown, false);
+  }
+  assert.equal(addr(3, 2, LADDER_COIL_COLUMN), 'Y0');
+  assert.equal(addr(3, 3, LADDER_COIL_COLUMN), 'Y1');
+  // M0 – M1014: (X2 | X3 | X4) -> INC D0; [= K120 D0] -> RST M0 ve M1013 -> SET Y2
+  const r4 = program.rungs[4];
+  assert.equal(r4.rows.length, 5);
+  assert.deepEqual([addr(4, 0, 0), addr(4, 0, 1), addr(4, 0, 2), addr(4, 1, 2), addr(4, 2, 2)], ['M0', 'M1014', 'X2', 'X3', 'X4']);
+  assert.deepEqual([0, 1, 2].map((row) => r4.rows[row][1].branchDown), [true, true, true]);
+  assert.deepEqual([0, 1].map((row) => r4.rows[row][2].branchDown), [true, true]);
+  const eq = kind(4, 3, 2) as { kind: string; operator?: string; operandA?: string; operandB?: string };
+  assert.equal(`${eq.kind} ${eq.operator} ${eq.operandA} ${eq.operandB}`, 'COMPARE = K120 D0');
+  assert.equal(r4.rows[3][2].branchDown, true);
+  assert.equal(addr(4, 3, LADDER_COIL_COLUMN), 'M0');
+  assert.equal(addr(4, 4, 3), 'M1013');
+  assert.equal(addr(4, 4, LADDER_COIL_COLUMN), 'Y2');
+
+  // Simülasyon. LM35: 10 mV/°C, SX2 AD0: 5 mV/birim -> D100 = D1110 / 2 (°C).
+  type St = ReturnType<typeof createInitialSimState>;
+  const scan = (st: St, inputs: Record<string, boolean>, d1110?: number) =>
+    executeScanCycle(
+      program,
+      { ...st, inputs, registers: d1110 === undefined ? st.registers : { ...st.registers, D1110: d1110 } },
+      20
+    );
+  const on = (st: St, ...keys: string[]) => keys.map((k) => Boolean(st.outputs[k] ?? st.relays[k]));
+  let s = scan(createInitialSimState(), {}, 50);
+  assert.equal(s.registers.D1115, 12);
+  assert.equal(s.registers.D1062, 1);
+  assert.deepEqual(on(s, 'M0'), [false]);
+  s = scan(s, { X1: true });
+  assert.equal(s.relays.M0, true);
+  assert.equal(s.registers.D100, 25);
+  assert.deepEqual(on(s, 'Y0', 'Y1'), [false, false], 'sıcaklık seçilmedi');
+  s = scan(s, { X2: true });
+  assert.deepEqual(on(s, 'Y0', 'Y1'), [true, true], '25 °C < 30 °C: ısıtıcı ve lamba açık');
+  s = scan(s, { X2: true }, 60);
+  assert.equal(s.registers.D100, 30);
+  assert.deepEqual(on(s, 'Y0', 'Y1'), [false, false], '30 °C: ısıtıcı kapanır');
+  s = scan(s, { X2: true }, 59);
+  assert.equal(s.registers.D100, 29);
+  assert.deepEqual(on(s, 'Y0'), [true]);
+  s = scan(s, { X3: true }, 118);
+  assert.deepEqual(on(s, 'Y0'), [true], '59 °C < 60 °C');
+  s = scan(s, { X3: true }, 120);
+  assert.deepEqual(on(s, 'Y0'), [false]);
+  s = scan(s, { X4: true }, 178);
+  assert.deepEqual(on(s, 'Y0'), [true], '89 °C < 90 °C');
+  s = scan(s, { X4: true }, 180);
+  assert.deepEqual(on(s, 'Y0'), [false]);
+  s = scan(s, { X4: true, X0: true }, 100);
+  assert.deepEqual(on(s, 'M0', 'Y0', 'Y1'), [false, false, false], 'DUR ağı M0 ağından önce: hepsi aynı taramada düşer');
+  s = scan(s, { X4: true }, 100);
+  assert.deepEqual(on(s, 'M0', 'Y0', 'Y1'), [false, false, false]);
+
+  // M1014 (1 dk puls: 30 sn kapalı, 30 sn açık). Föydeki INC darbeli değil: M1014 açık olduğu sürece
+  // D0 her taramada 1 artar ve 120 taramada M0 sıfırlanır. Y2 yalnız o taramada M1013 açıksa kurulur.
+  const outcomes = new Set<boolean>();
+  for (let offset = 0; offset < 50; offset += 1) {
+    let t = scan(createInitialSimState(), {}, 100);
+    while ((t.elapsedSimMs ?? 0) < 31_000 + offset * 20) t = scan(t, { X3: true });
+    assert.deepEqual(on(t, 'M1014'), [true]);
+    assert.equal(t.registers.D0 ?? 0, 0, 'M0 kapalıyken sayılmaz');
+    t = scan(t, { X1: true, X3: true });
+    let scans = 1;
+    while (t.relays.M0) {
+      t = scan(t, { X3: true });
+      scans += 1;
+      assert.ok(scans <= 120);
+    }
+    assert.equal(scans, 120, 'D0 her taramada 1 artar');
+    assert.equal(t.registers.D0, 120);
+    const buzzer = Boolean(t.outputs.Y2);
+    assert.equal(buzzer, Boolean(t.relays.M1013), 'SET Y2 yalnız M1013 açıkken');
+    outcomes.add(buzzer);
+    for (let i = 0; i < 60; i += 1) {
+      t = scan(t, { X3: true });
+      assert.equal(Boolean(t.outputs.Y2), buzzer, 'Y2 SET ile kurulur; kesikli değil, sürekli kalır');
+      assert.equal(t.registers.D0, 120);
+      assert.deepEqual(on(t, 'Y0', 'Y1'), [false, false]);
+    }
+    if (buzzer) {
+      t = scan(t, { X1: true, X3: true });
+      assert.deepEqual(on(t, 'Y2'), [false], 'BAŞLA (ZRST Y0 Y2) buzzerı susturur');
+      assert.ok((t.registers.D0 ?? 0) <= 1, 'BAŞLA D0\'ı sıfırlar');
+    }
+  }
+  assert.deepEqual([...outcomes].sort(), [false, true], 'buzzer, M1013 fazına göre bazen öter bazen ötmez');
+
+  // Seçici anahtar kapalıyken D0 sayılmaz.
+  let u = scan(createInitialSimState(), {}, 100);
+  u = scan(u, { X1: true });
+  while ((u.elapsedSimMs ?? 0) < 40_000) u = scan(u, {});
+  assert.deepEqual([...on(u, 'M1014', 'M0'), u.registers.D0 ?? 0], [true, true, 0]);
+});
+
+test('Wiring: Deney 8 cables plus the panel\'s internal links give exactly the nets of föy Şekil 8.14 (LM35 on AD0)', () => {
+  const plan = analyzeProgramWiring(getTemplateById('deney8-kurutma-firini').buildProgram('DVP-SX2'));
+  assert.deepEqual(
+    plan.connections.map((c) => `${c.stepNumber}. ${c.fromModule} ${c.fromTerminal} -> ${c.toModule} ${c.toTerminal}`),
+    [
+      '1. GROUND herhangi bir klemens -> PLC GİRİŞLER S/S',
+      '2. +24 VOLT DC herhangi bir klemens -> PLC ÇIKIŞLAR UP',
+      '3. GROUND herhangi bir klemens -> PLC ÇIKIŞLAR ZP',
+      '4. ANAHTAR / BUTON DEVRESİ X0 -> PLC GİRİŞLER X0',
+      '5. ANAHTAR / BUTON DEVRESİ X1 -> PLC GİRİŞLER X1',
+      '6. ANAHTAR / BUTON DEVRESİ X2 -> PLC GİRİŞLER X2',
+      '7. ANAHTAR / BUTON DEVRESİ X3 -> PLC GİRİŞLER X3',
+      '8. ANAHTAR / BUTON DEVRESİ X4 -> PLC GİRİŞLER X4',
+      '9. PLC ÇIKIŞLAR Y0 -> RÖLE DEVRESİ Y0',
+      '10. PLC ÇIKIŞLAR Y1 -> RÖLE DEVRESİ Y1',
+      '11. PLC ÇIKIŞLAR Y2 -> RÖLE DEVRESİ Y2',
+      '12. +24 VOLT DC herhangi bir klemens -> LM35 +Vs (1. bacak)',
+      '13. LM35 Vout (2. bacak) -> A/D V0+',
+      '14. LM35 GND (3. bacak) -> A/D VI0-',
+      '15. GROUND herhangi bir klemens -> LM35 GND (3. bacak)',
+    ]
+  );
+  assert.equal(plan.connections.some((c) => c.optional), false);
+  // Her kablonun iki ucu şemada çizilebilir (aynı GND bacağının iki kablosu ayrı rozet noktası kullanır).
+  const pinIds = plan.connections.flatMap((c) => [c.fromPinId, c.toPinId]);
+  assert.equal(new Set(pinIds).size, pinIds.length);
+
+  // Föy Şekil 8.14 çizgi çizgi:
+  //   +24v -> UP; +24v -> Stop/Start/30/60/90 °C anahtarlarının ortak ucu; +24v -> LM35 +Vcc
+  //   GND -> s/s; GND -> ZP; GND -> LM35 GND; VI0- -> LM35 GND; LM35 Vout -> V0+
+  //   X0..X4 anahtarları; Y0, Y1, Y2 -> Fırın, Lamba, Buzzer röleleri (bobin ortak ucu UP hattında)
+  const foy = [
+    ['+24V', 'PLC ÇIKIŞLAR UP', 'LM35 +Vs (1. bacak)'],
+    ['0V', 'PLC GİRİŞLER S/S', 'PLC ÇIKIŞLAR ZP', 'LM35 GND (3. bacak)', 'A/D VI0-'],
+    ['LM35 Vout (2. bacak)', 'A/D V0+'],
+    ...['X0', 'X1', 'X2', 'X3', 'X4'].map((x) => [`ANAHTAR / BUTON DEVRESİ ${x}`, `PLC GİRİŞLER ${x}`]),
+    ...['Y0', 'Y1', 'Y2'].map((y) => [`PLC ÇIKIŞLAR ${y}`, `RÖLE DEVRESİ ${y}`]),
+  ];
+  const parent = new Map<string, string>();
+  const find = (a: string): string => {
+    if (!parent.has(a)) parent.set(a, a);
+    const p = parent.get(a)!;
+    return p === a ? a : find(p);
+  };
+  const node = (module: string, terminal: string) =>
+    module === '+24 VOLT DC' ? '+24V' : module === 'GROUND' ? '0V' : `${module} ${terminal}`;
+  for (const c of plan.connections) parent.set(find(node(c.fromModule, c.fromTerminal)), find(node(c.toModule, c.toTerminal)));
+  const groups = new Map<string, string[]>();
+  for (const n of parent.keys()) groups.set(find(n), [...(groups.get(find(n)) ?? []), n]);
+  const norm = (nets: string[][]) => nets.map((n) => [...n].sort().join(' | ')).sort();
+  assert.deepEqual(norm([...groups.values()]), norm(foy));
+
+  // Açıklamasında LM35 olmayan analog kanal genel 0–10V kaynağı olarak kalır.
+  const generic = analyzeProgramWiring(parseIlToLadder('LD M0\nMOV D1111 D10\nEND', 'DVP-SX2').program!);
+  assert.deepEqual(
+    generic.connections.map((c) => `${c.fromModule} ${c.fromTerminal} -> ${c.toTerminal}`),
+    ['Analog kaynak (0–10V) + ucu -> V1+', 'Analog kaynak (0–10V) − ucu -> VI1-']
+  );
+});
+
+test('IL import reads the WPLSoft form "outputs, then LD block … ANB" and "MPS / LD … / ANB" (round trip)', () => {
+  const cases = [
+    // Çıkışlardan sonra paralel blok ve çıkış (föy Deney 8, M0 ağı)
+    ['LD M0', 'MOV D1110 D100', 'LD X2', 'AND X3', 'LD X4', 'AND X5', 'ORB', 'ANB', 'OUT Y0', 'OUT Y1', 'END'],
+    ['LD M0', 'OUT Y0', 'LD X1', 'OR X2', 'ANB', 'OUT Y1', 'END'],
+    ['LD M0', 'OUT Y0', 'AND X5', 'OUT Y3', 'LD X1', 'OR X2', 'ANB', 'OUT Y1', 'END'],
+    // MPS dalında LD ile başlayan blok (föy Deney 8, M1014 ağı)
+    ['LD M0', 'AND M1014', 'MPS', 'LD X2', 'OR X3', 'ANB', 'INC D0', 'MPP', 'AND= K120 D0', 'RST M0', 'AND M1013', 'SET Y2', 'END'],
+    ['LD X0', 'MPS', 'AND X1', 'OUT Y0', 'MRD', 'LD X2', 'OR X3', 'ANB', 'OUT Y1', 'MPP', 'OUT Y2', 'END'],
+  ];
+  for (const lines of cases) {
+    const il = lines.join('\n');
+    const parsed = parseIlToLadder(il, 'DVP-SX2');
+    assert.equal(parsed.success, true, `${il}\n${JSON.stringify(parsed.errors)}`);
+    assert.deepEqual(parsed.warnings, [], il);
+    assert.equal(compileLadderToIl(parsed.program!).rawIlText.trim(), il);
+  }
+  // Ayrı ağlar ayrı kalır.
+  const two = parseIlToLadder('LD M0\nOUT Y0\nLD X1\nOUT Y1\nEND', 'DVP-SX2');
+  assert.equal(two.program!.rungs.length, 3);
+  // ANB'nin bağlayacağı blok yoksa hata verilir.
+  for (const bad of ['LD X0\nMPS\nAND X1\nOUT Y0\nMPP\nAND X2\nANB\nOUT Y1\nEND', 'LD X0\nOUT Y0\nAND X1\nANB\nOUT Y1\nEND']) {
+    const res = parseIlToLadder(bad, 'DVP-SX2');
+    assert.equal(res.success, false, bad);
+    assert.match(res.errors[0].message, /ANB/);
+  }
 });
 
 test('Compiler warns when a drawn contact is not connected to any output (it would be silently dropped)', () => {

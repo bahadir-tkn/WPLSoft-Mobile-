@@ -49,6 +49,21 @@ interface MpsFrame {
   branchStack: LogicNode[];
   branchHasOutput: boolean;
   sawMpp: boolean;
+  /**
+   * Dalın ilk bloğu LD/LDI/LD= ile başladı (MPS/MRD/MPP sonrası "LD X2 / OR X3 / ANB" biçimi).
+   * Gerçek PLC'de bu LD, ortak koşulu blok yığınına iter; ardından gelen ANB ikisini seri bağlar.
+   */
+  branchStartsWithLd?: boolean;
+}
+
+/** Çıkıştan sonra gelen LD ile kapatılan ağın, olası bir ANB için geri açılabilecek durumu. */
+interface ResumableRung {
+  rungCount: number;
+  errorCount: number;
+  stack: LogicNode[];
+  pendingOutputs: CellElement[];
+  continuationPrefix: LogicNode | null;
+  leafBranches: MpsLeafBranch[];
 }
 
 interface MpsLeafBranch {
@@ -557,6 +572,14 @@ export function parseIlToLadder(
   // aynı ağın çıkış dalına yeni bir koşul ekler (ör. TMR T0 K200 / SET Y0 / AND T0 / RST Y0).
   // Bu durumda ağ, MPS ile aynı dal yapısıyla (leafBranches) kurulur.
   let continuationPrefix: LogicNode | null = null;
+  // WPLSoft, çıkışlardan sonra paralel blok + çıkış içeren ağı "LD M0 / MOV ... / LD X2 / ... / ORB / ANB / OUT Y0"
+  // olarak yazar: çıkıştan sonraki LD önce yeni ağ sanılır, ANB gelince önceki ağın devamı olduğu anlaşılır.
+  let resumableRung: ResumableRung | null = null;
+  const takeResumableRung = (): ResumableRung | null => {
+    const snap = resumableRung;
+    resumableRung = null;
+    return snap;
+  };
   let sawEnd = false;
   let pendingRungComment: string | undefined;
   // Satır sonu açıklamaları (ör. "LD X0 // Start") aygıt açıklaması olarak alınır.
@@ -580,6 +603,7 @@ export function parseIlToLadder(
   };
 
   const flushRung = (lineNumber: number, rawLine: string) => {
+    resumableRung = null;
     if (continuationPrefix && mpsStack.length === 0) {
       const built = buildMpsRungFromLeafBranches(rungs.length, leafBranches);
       if (built.error) {
@@ -650,6 +674,7 @@ export function parseIlToLadder(
   };
 
   const pushOutputElement = (el: CellElement) => {
+    resumableRung = null;
     if (continuationPrefix && mpsStack.length === 0) {
       leafBranches.push({ factors: flattenSeriesNodes(continuationPrefix), output: el });
       inOutputPhase = true;
@@ -690,6 +715,7 @@ export function parseIlToLadder(
 
       const topFrame = mpsStack[mpsStack.length - 1];
       if (mode === 'LD') {
+        if (topFrame.branchStack.length === 0) topFrame.branchStartsWithLd = true;
         topFrame.branchStack.push(atom);
         return;
       }
@@ -746,7 +772,22 @@ export function parseIlToLadder(
     }
 
     if (mode === 'LD' && (inOutputPhase || continuationPrefix)) {
+      const snapshot: ResumableRung = {
+        rungCount: rungs.length,
+        errorCount: errors.length,
+        stack: [...stack],
+        pendingOutputs: [...pendingOutputs],
+        continuationPrefix,
+        leafBranches: [...leafBranches],
+      };
       flushRung(lineNumber, rawLine);
+      if (
+        errors.length === snapshot.errorCount &&
+        rungs.length === snapshot.rungCount + 1 &&
+        (snapshot.stack.length > 0 || snapshot.continuationPrefix)
+      ) {
+        resumableRung = snapshot;
+      }
     } else if (mode === 'OR' && (inOutputPhase || continuationPrefix)) {
       errors.push({
         lineNumber,
@@ -826,6 +867,7 @@ export function parseIlToLadder(
 
     // Multi-output stack instructions: MPS / MRD / MPP (supports nested MPS blocks)
     if (opcode === 'MPS') {
+      resumableRung = null;
       if (continuationPrefix && mpsStack.length === 0) {
         mpsStack.push({
           prefix: continuationPrefix,
@@ -905,6 +947,7 @@ export function parseIlToLadder(
         continue;
       }
       topFrame.branchStack = [];
+      topFrame.branchStartsWithLd = false;
       topFrame.branchHasOutput = false;
       if (opcode === 'MPP') {
         topFrame.sawMpp = true;
@@ -968,6 +1011,58 @@ export function parseIlToLadder(
           message: `${opcode} komutu çıkış bobinlerinden sonra kullanılamaz.`,
         });
         continue;
+      }
+      if (opcode === 'ANB' && targetStack.length === 1) {
+        // MPS/MRD/MPP dalı: "MPP / LD X2 / OR X3 / ANB / OUT Y0" -> ortak koşul AND (X2 | X3).
+        // Dal mantığı çıkışta zaten ortak koşulla seri birleştirilir; ANB yalnız LD ile başlayan
+        // bloğu ortak koşula bağlar.
+        if (mpsStack.length > 0) {
+          const topFrame = mpsStack[mpsStack.length - 1];
+          if (topFrame.branchStartsWithLd) {
+            topFrame.branchStartsWithLd = false;
+            continue;
+          }
+        } else {
+          // Çıkışlardan sonra gelen LD bloğu: önceki ağ geri açılır ve blok onun koşuluna seri eklenir
+          // (ör. LD M0 / MOV D1110 D100 / LD X2 / AND< D100 K30 / ... / ANB / OUT Y0).
+          const snap = takeResumableRung();
+          if (!snap) {
+            errors.push({
+              lineNumber,
+              rawLine,
+              message: `${opcode} komutu için yığında en az 2 lojik blok bulunmalıdır.`,
+            });
+            continue;
+          }
+          const block = stack.pop()!;
+          const reopened = rungs.pop();
+          if (reopened?.comment) {
+            pendingRungComment = pendingRungComment
+              ? `${reopened.comment} · ${pendingRungComment}`
+              : reopened.comment;
+          }
+          stack.length = 0;
+          stack.push(...snap.stack);
+          pendingOutputs = snap.pendingOutputs;
+          leafBranches = snap.leafBranches;
+          continuationPrefix = snap.continuationPrefix;
+          if (!continuationPrefix) {
+            while (stack.length > 1) {
+              const right = stack.pop()!;
+              const left = stack.pop()!;
+              stack.push(makeSeries(left, right));
+            }
+            const base = stack.pop()!;
+            for (const out of pendingOutputs) {
+              leafBranches.push({ factors: flattenSeriesNodes(base), output: out });
+            }
+            pendingOutputs = [];
+            continuationPrefix = base;
+          }
+          continuationPrefix = makeSeries(continuationPrefix, block);
+          inOutputPhase = false;
+          continue;
+        }
       }
       if (targetStack.length < 2) {
         errors.push({

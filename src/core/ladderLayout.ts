@@ -38,14 +38,17 @@ export function alignOutputBranchesLeft(rung: LadderRung, model: LadderProgram['
     const lowerRow = current.rows[lower];
     const out = lowerRow[LADDER_COIL_COLUMN]?.element.kind;
     if (!out || out === 'EMPTY' || out === 'HLINE' || out === 'END') continue;
-    // Alt satırda çıkıştan başka eleman yok ve üst satıra sağdan bağlı
-    if (lowerRow.slice(0, LADDER_COIL_COLUMN).some((c) => c.element.kind !== 'EMPTY')) continue;
+    // Alt satırdaki çıkış üst satıra sağdan bağlı
     if (!upperRow[LADDER_COIL_COLUMN - 1]?.branchDown) continue;
     // Üst satırda çıkışa kadar uzanan yatay çizginin başladığı sütun
     let b = LADDER_COIL_COLUMN - 1;
     while (b >= 0 && upperRow[b].element.kind === 'HLINE') b -= 1;
     b += 1;
     if (b < 1 || b > LADDER_COIL_COLUMN - 1) continue;
+    // Alt satırda o sütundan çıkışa kadar boş. Solunda kontak olabilir (ör. föy Şekil 8.13'te Y1,
+    // X3 satırında karşılaştırmaların birleştiği dikey çizgiden çıkar); derleme kontrolü düğümün
+    // aynı kaldığını doğrular.
+    if (lowerRow.slice(b, LADDER_COIL_COLUMN).some((c) => c.element.kind !== 'EMPTY')) continue;
 
     const rows = current.rows.map((row) => row.map((cell): LadderCellData => ({ ...cell })));
     for (let c = b; c < LADDER_COIL_COLUMN; c += 1) {

@@ -14,7 +14,8 @@ export type TemplateId =
   | 'deney4-camasir-makinesi'
   | 'deney5-dalgic-pompa'
   | 'deney6-su-kopuk'
-  | 'deney7-tasit-kantar';
+  | 'deney7-tasit-kantar'
+  | 'deney8-kurutma-firini';
 
 export type TemplateCategory = 'classic' | 'textbook' | 'experiment';
 
@@ -858,6 +859,68 @@ function buildDeney7Program(model: PlcModelId): LadderProgram {
   });
 }
 
+// Deney 8 — PLC ile Endüstriyel Kurutma Fırını Otomasyon Sistemi (ADC Uygulaması), Şekil 8.13
+const DENEY8_IL = [
+  'LD M1002',
+  'MOV K12 D1115',
+  'MOV K1 D1062',
+  'LD X1',
+  'SET M0',
+  'RST D0',
+  'ZRST Y0 Y2',
+  'LD X0',
+  'RST M0',
+  'LD M0',
+  'MOV D1110 D100',
+  'DIV D100 K2 D100',
+  'LD X2',
+  'AND< D100 K30',
+  'LD X3',
+  'AND< D100 K60',
+  'ORB',
+  'LD X4',
+  'AND< D100 K90',
+  'ORB',
+  'ANB',
+  'OUT Y0',
+  'OUT Y1',
+  'LD M0',
+  'AND M1014',
+  'MPS',
+  'LD X2',
+  'OR X3',
+  'OR X4',
+  'ANB',
+  'INC D0',
+  'MPP',
+  'AND= K120 D0',
+  'RST M0',
+  'AND M1013',
+  'SET Y2',
+  'END',
+].join('\n');
+
+function buildDeney8Program(model: PlcModelId): LadderProgram {
+  return buildFromIl(DENEY8_IL, model, 'Deney8_Kurutma_Firini', {
+    X0: 'DUR Butonu',
+    X1: 'BAŞLA Butonu',
+    X2: '30 Derece Seçici Anahtar',
+    X3: '60 Derece Seçici Anahtar',
+    X4: '90 Derece Seçici Anahtar',
+    Y0: 'Fırın Isıtıcı',
+    Y1: 'Aydınlatma Lambası',
+    Y2: 'BUZZER Sesli Uyarı',
+    M0: 'ÇALIŞ/DUR Biti',
+    D0: 'Zaman Sayıcı',
+    D100: 'LM35 Sıcaklık Değeri',
+    D1110: 'AD0 (LM35)',
+    D1115: 'Mod Seçimi',
+    D1062: 'Örnekleme Sayısı',
+    M1013: '1 sn Puls Özel Kontak',
+    M1014: '1 DK puls Özel Kontak',
+  });
+}
+
 export const INDUSTRIAL_TEMPLATES: IndustrialTemplateMeta[] = [
   {
     id: 'start-stop',
@@ -1042,6 +1105,25 @@ export const INDUSTRIAL_TEMPLATES: IndustrialTemplateMeta[] = [
       { address: 'D14 / D16 / D17', role: 'Elma fiyatı / %18 KDV / Genel toplam (TL)' },
     ],
     buildProgram: buildDeney7Program,
+  },
+  {
+    id: 'deney8-kurutma-firini',
+    category: 'experiment',
+    referenceTag: 'Deney 8',
+    requiredModel: 'DVP-SX2',
+    title: 'Deney 8: PLC ile Endüstriyel Kurutma Fırını',
+    subtitle: 'LM35 ile AD0 (D1110) sıcaklık ölçümü, 30/60/90 °C kademe seçimi, M1014 ile zaman sayımı',
+    difficulty: 'Orta',
+    description:
+      'İlk taramada (M1002) D1115 = 12 (AD0 gerilim girişi) ve D1062 = 1 (örnekleme sayısı) yazılır. BAŞLA (X1) M0’ı kurar, D0’ı ve Y0–Y2’yi sıfırlar; DUR (X0) M0’ı sıfırlar. M0 açıkken AD0 (D1110) D100’e alınır ve 2’ye bölünür: LM35 10 mV/°C, PLC 5 mV/birim ölçtüğü için D100 = sıcaklık (°C). Seçici anahtar X2 / X3 / X4 (30 / 60 / 90 °C) açık ve sıcaklık bu değerin altındaysa ısıtıcı Y0 ve lamba Y1 yanar. M1014 (1 dk puls) açıkken D0 artar; D0 = 120 olunca M0 sıfırlanır, o taramada M1013 açıksa buzzer Y2 kurulur. Simülasyonda sıcaklığı izleme panelinin “SX2 Analog / RTC” sekmesindeki AD0 kaydırıcısıyla değiştirin. Föydeki Şekil 8.13 ile aynıdır. Not: Föydeki INC darbeli değildir; M1014 açık olduğu sürece D0 her taramada 1 artar ve kısa sürede 120’ye ulaşır.',
+    ioSummary: [
+      { address: 'X1 / X0', role: 'BAŞLA / DUR butonu' },
+      { address: 'X2 / X3 / X4', role: '30 / 60 / 90 °C seçici anahtar' },
+      { address: 'Y0 / Y1 / Y2', role: 'Fırın ısıtıcı / Aydınlatma lambası / Buzzer' },
+      { address: 'D1110 -> D100', role: 'AD0 LM35 -> Sıcaklık (°C) = D1110 / 2' },
+      { address: 'M1014 / D0', role: '1 dk puls / Zaman sayıcı (120)' },
+    ],
+    buildProgram: buildDeney8Program,
   },
 ];
 
