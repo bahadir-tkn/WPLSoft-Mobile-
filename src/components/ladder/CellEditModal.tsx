@@ -6,13 +6,20 @@ import type {
   CoilKind,
   CompareOperator,
   ContactKind,
-  FloatMathOperator,
-  IncDecOperator,
-  MathOperator,
+  IlOpcode,
   PlcModelId,
+  PlcModelSpec,
 } from '../../types/plc';
 import { PLC_MODELS } from '../../core/plcModels';
-import { validateAddress, validateZrstRange } from '../../core/addressing';
+import { FIRST_WIDE_COUNTER, validateAddress } from '../../core/addressing';
+import {
+  buildOutputElement,
+  getOutputSpec,
+  isOutputElement,
+  outputOpcode,
+  outputOperands,
+  unsupportedByModel,
+} from '../../core/instructionSet';
 import { extractPrimaryAddress } from '../../core/ladderOperations';
 
 interface CellEditModalProps {
@@ -52,87 +59,208 @@ const COIL_TYPES: { id: CoilKind; label: string }[] = [
   { id: 'RST', label: 'RST (Sıfırla)' },
 ];
 
-type AppCmdKind =
-  | 'TMR'
-  | 'CNT'
-  | 'MOV'
-  | 'ALT'
-  | 'ALTP'
-  | 'ZRST'
-  | 'CMP'
-  | 'ADD'
-  | 'SUB'
-  | 'MUL'
-  | 'DIV'
-  | 'SQR'
-  | 'DMOVR'
-  | 'DADDR'
-  | 'DSUBR'
-  | 'DMULR'
-  | 'DDIVR'
-  | 'DESQR'
-  | 'FLT'
-  | 'INC'
-  | 'INCP'
-  | 'DEC'
-  | 'DECP'
-  | 'TRD'
-  | 'TWR'
-  | 'TWRP'
-  | 'TZCP';
-
-const APP_CMD_GROUPS: {
-  label: string;
-  items: { id: AppCmdKind; short: string }[];
-}[] = [
+const APP_CMD_GROUPS: { label: string; items: IlOpcode[] }[] = [
+  { label: 'Temel', items: ['TMR', 'CNT', 'DCNT', 'MOV', 'ZRST', 'ALTP', 'ALT'] },
   {
-    label: 'Temel',
-    items: [
-      { id: 'TMR', short: 'TMR' },
-      { id: 'CNT', short: 'CNT' },
-      { id: 'MOV', short: 'MOV' },
-      { id: 'ALTP', short: 'ALTP' },
-      { id: 'ALT', short: 'ALT' },
-      { id: 'ZRST', short: 'ZRST' },
-    ],
+    label: 'Karşılaştırma & 16 Bit Aritmetik',
+    items: ['CMP', 'ADD', 'SUB', 'MUL', 'DIV', 'SQR', 'INC', 'INCP', 'DEC', 'DECP'],
   },
   {
-    label: 'Aritmetik & Karşılaştırma',
-    items: [
-      { id: 'CMP', short: 'CMP' },
-      { id: 'ADD', short: 'ADD' },
-      { id: 'SUB', short: 'SUB' },
-      { id: 'MUL', short: 'MUL' },
-      { id: 'DIV', short: 'DIV' },
-    ],
+    label: '32 Bit Aritmetik',
+    items: ['DADD', 'DSUB', 'DMUL', 'DDIV', 'DSQR', 'DINC', 'DINCP', 'DDEC', 'DDECP'],
   },
   {
-    label: '32-Bit Float & Karekök',
-    items: [
-      { id: 'SQR', short: 'SQR' },
-      { id: 'FLT', short: 'FLT' },
-      { id: 'DMOVR', short: 'DMOVR' },
-      { id: 'DESQR', short: 'DESQR' },
-      { id: 'DADDR', short: 'DADDR' },
-      { id: 'DSUBR', short: 'DSUBR' },
-      { id: 'DMULR', short: 'DMULR' },
-      { id: 'DDIVR', short: 'DDIVR' },
-    ],
+    label: 'Kayan Noktalı (Float)',
+    items: ['DMOVR', 'DADDR', 'DSUBR', 'DMULR', 'DDIVR', 'DESQR', 'FLT'],
   },
-  {
-    label: 'Artır / Azalt & RTC',
-    items: [
-      { id: 'INC', short: 'INC' },
-      { id: 'INCP', short: 'INCP' },
-      { id: 'DEC', short: 'DEC' },
-      { id: 'DECP', short: 'DECP' },
-      { id: 'TRD', short: 'TRD' },
-      { id: 'TWR', short: 'TWR' },
-      { id: 'TWRP', short: 'TWRP' },
-      { id: 'TZCP', short: 'TZCP' },
-    ],
-  },
+  { label: 'Gerçek Zaman Saati (RTC)', items: ['TRD', 'TWR', 'TWRP', 'TZCP'] },
 ];
+
+interface AppCmdForm {
+  /** Operand sırasıyla alan başlıkları */
+  labels: string[];
+  /** Komut seçildiğinde alanlara yazılan başlangıç değerleri */
+  defaults: string[];
+  hint: string;
+}
+
+/** Komutun düzenleme formundaki alan başlıkları, başlangıç değerleri ve kısa açıklaması. */
+function getAppCmdForm(opcode: IlOpcode, spec: PlcModelSpec): AppCmdForm {
+  const flags = 'M1020 (sıfır), M1021 (borç) ve M1022 (elde) güncellenir.';
+  switch (opcode) {
+    case 'TMR':
+      return {
+        labels: [`Zamanlayıcı (T0 – T${spec.timerRange.max})`, 'Süre Hedefi (K50 veya D500)'],
+        defaults: ['T0', 'K50'],
+        hint:
+          spec.timerRange.max >= 255
+            ? 'T0–T199: 100 ms (T127: 1 ms), T200–T245: 10 ms, T246–T249: 1 ms, T250–T255: 100 ms. T240–T255 toplamalıdır; yalnızca RST ile sıfırlanır.'
+            : '',
+      };
+    case 'CNT':
+      return {
+        labels: [
+          `Sayıcı (C0 – C${Math.min(FIRST_WIDE_COUNTER - 1, spec.counterRange.max)})`,
+          'Sayma Hedefi (K5 veya D10)',
+        ],
+        defaults: ['C0', 'K5'],
+        hint: '',
+      };
+    case 'DCNT':
+      return {
+        labels: [`32 Bit Sayıcı (C200 – C${spec.counterRange.max})`, 'Sayma Hedefi (K veya D, D+1)'],
+        defaults: ['C200', 'K5'],
+        hint: 'DCNT: yukarı/aşağı sayar. C200–C232 yönü M1200–M1232 ile seçilir (ON = aşağı). C233–C254 yüksek hızlı sayıcıdır ve X girişlerini doğrudan sayar.',
+      };
+    case 'MOV':
+      return {
+        labels: ['Kaynak (S: K / D / T / C)', 'Hedef (D / T / C)'],
+        defaults: ['K100', 'D0'],
+        hint: '',
+      };
+    case 'ALT':
+    case 'ALTP':
+      return {
+        labels: ['Flip-Flop Hedef Biti (Y / M)'],
+        defaults: ['Y0'],
+        hint:
+          opcode === 'ALTP'
+            ? 'ALTP: girişin her yükselen kenarında hedef biti bir kez tersler (tek butonla aç/kapa).'
+            : 'ALT: giriş açık kaldığı sürece her taramada tersler. Tek butonla aç/kapa için ALTP veya LDP kontak kullanın.',
+      };
+    case 'ZRST':
+      return {
+        labels: ['Başlangıç Aygıtı (S1)', 'Bitiş Aygıtı (S2)'],
+        defaults: ['Y0', 'Y5'],
+        hint: 'S1–S2 arasındaki aynı tip tüm aygıtları toplu sıfırlar (örn. Y0..Y5, C0..C1).',
+      };
+    case 'CMP':
+      return {
+        labels: ['1. Değer (S1)', '2. Değer (S2)', 'Sonuç Başlangıç Biti (D: Y / M)'],
+        defaults: [spec.analogInputCount > 0 ? 'D1110' : 'D0', 'K500', 'M0'],
+        hint: 'S1>S2 → D, S1=S2 → D+1, S1<S2 → D+2 bitlerini aktif eder.',
+      };
+    case 'ADD':
+    case 'SUB':
+      return {
+        labels: ['1. Terim (S1)', '2. Terim (S2)', 'Sonuç (D / T / C)'],
+        defaults: ['D0', 'D2', 'D10'],
+        hint: `${opcode}: 16 bit sonuç hedefe yazılır. ${flags}`,
+      };
+    case 'MUL':
+      return {
+        labels: ['1. Terim (S1)', '2. Terim (S2)', '32 Bit Sonuç (D, D+1)'],
+        defaults: ['D0', 'D2', 'D10'],
+        hint: 'MUL: 32 bit sonuç D (düşük) ve D+1 (yüksek) registerlarına yazılır.',
+      };
+    case 'DIV':
+      return {
+        labels: ['Bölünen (S1)', 'Bölen (S2)', 'Bölüm (D), Kalan (D+1)'],
+        defaults: ['D0', 'K5', 'D10'],
+        hint: 'DIV: bölüm D, kalan D+1 registerına yazılır. Bölen 0 ise çalışmaz: M1067 = M1068 = 1, D1067 = 0E19.',
+      };
+    case 'DADD':
+    case 'DSUB':
+      return {
+        labels: ['1. Terim (S1, S1+1)', '2. Terim (S2, S2+1)', 'Sonuç (D, D+1)'],
+        defaults: ['D0', 'D2', 'D10'],
+        hint: `${opcode}: 32 bit işlem yapar; her değer iki register kullanır. ${flags}`,
+      };
+    case 'DMUL':
+      return {
+        labels: ['1. Terim (S1, S1+1)', '2. Terim (S2, S2+1)', '64 Bit Sonuç (D .. D+3)'],
+        defaults: ['D0', 'D2', 'D10'],
+        hint: 'DMUL: 64 bit sonuç D, D+1, D+2 ve D+3 registerlarına yazılır.',
+      };
+    case 'DDIV':
+      return {
+        labels: ['Bölünen (S1, S1+1)', 'Bölen (S2, S2+1)', 'Bölüm (D, D+1), Kalan (D+2, D+3)'],
+        defaults: ['D0', 'D2', 'D10'],
+        hint: 'DDIV: 32 bit bölüm D, D+1; kalan D+2, D+3 registerlarına yazılır. Bölen 0 ise çalışmaz (D1067 = 0E19).',
+      };
+    case 'INC':
+    case 'INCP':
+    case 'DEC':
+    case 'DECP':
+    case 'DINC':
+    case 'DINCP':
+    case 'DDEC':
+    case 'DDECP': {
+      const wide = opcode.startsWith('DINC') || opcode.startsWith('DDEC');
+      const action = opcode.includes('INC') ? 'artırır' : 'azaltır';
+      return {
+        labels: [wide ? '32 Bit Hedef (D, D+1 / C200+)' : 'Hedef (D / T / C)'],
+        defaults: ['D0'],
+        hint: opcode.endsWith('P')
+          ? `${opcode}: yalnızca yükselen kenarda hedefi 1 ${action}.`
+          : `${opcode}: hat enerjiliyken her taramada hedefi 1 ${action}.`,
+      };
+    }
+    case 'SQR':
+    case 'DSQR':
+      return {
+        labels:
+          opcode === 'SQR'
+            ? ['Kaynak (S: K / D / T / C)', 'Karekök Hedefi (D)']
+            : ['Kaynak (S, S+1)', 'Karekök Hedefi (D, D+1)'],
+        defaults: ['D0', 'D2'],
+        hint: `${opcode}: tam sayı karekökü yazar; ondalık atılırsa M1021, sonuç 0 ise M1020 ON olur.`,
+      };
+    case 'DMOVR':
+      return {
+        labels: ['Float Kaynak (S: F10.0 / D)', '32 Bit Hedef (D, D+1)'],
+        defaults: ['F10.000', 'D10'],
+        hint: 'DMOVR: kayan noktalı sabiti (F) veya register çiftini (D, D+1) taşır. F10,000 yazımı da kabul edilir.',
+      };
+    case 'DADDR':
+    case 'DSUBR':
+    case 'DMULR':
+    case 'DDIVR':
+      return {
+        labels: ['1. Float Terim (S1: F / D)', '2. Float Terim (S2: F / D)', '32 Bit Sonuç (D, D+1)'],
+        defaults: ['D10', 'D20', 'D30'],
+        hint: `${opcode}: 32 bit kayan noktalı işlem yapar, sonucu D, D+1 çiftine yazar.`,
+      };
+    case 'DESQR':
+      return {
+        labels: ['Float Kaynak (S: F / D, D+1)', '32 Bit Sonuç (D, D+1)'],
+        defaults: ['D30', 'D40'],
+        hint: 'DESQR: kayan noktalı karekök (√S) sonucunu D, D+1 çiftine yazar.',
+      };
+    case 'FLT':
+      return {
+        labels: ['Tam Sayı Kaynak (S: K / D)', '32 Bit Float Hedef (D, D+1)'],
+        defaults: ['D0', 'D10'],
+        hint: 'FLT: 16 bit tam sayıyı 32 bit kayan noktalı sayıya dönüştürür.',
+      };
+    case 'TRD':
+      return {
+        labels: ['RTC Hedef Başlangıç (D .. D+6)'],
+        defaults: ['D20'],
+        hint: 'TRD: RTC değerini 7 registera okur (Yıl, Hafta Günü, Ay, Gün, Saat, Dakika, Saniye).',
+      };
+    case 'TWR':
+    case 'TWRP':
+      return {
+        labels: ['RTC Kaynak Başlangıç (S .. S+6)'],
+        defaults: ['D20'],
+        hint: `${opcode}: S..S+6 (Yıl, Hafta Günü, Ay, Gün, Saat, Dakika, Saniye) değerlerini RTC'ye yazar.`,
+      };
+    case 'TZCP':
+      return {
+        labels: [
+          'Alt Zaman (S1: D..D+2)',
+          'Üst Zaman (S2: D..D+2)',
+          'Mevcut Zaman (S: D..D+2)',
+          'Çıkış Başlangıç (D: M / Y)',
+        ],
+        defaults: ['D10', 'D20', 'D0', 'M0'],
+        hint: 'TZCP: Saat, Dakika, Saniye değerlerini kıyaslar: S<S1 → D, S1≤S≤S2 → D+1, S>S2 → D+2.',
+      };
+    default:
+      return { labels: [], defaults: [], hint: '' };
+  }
+}
 
 type QuickPickGroup = {
   id: string;
@@ -175,22 +303,38 @@ function buildQuickPickGroups(
       { value: 'M2' },
       { value: 'M3' },
       { value: 'M4' },
-      { value: 'M5' },
       { value: 'M10' },
       { value: 'M1000', sub: 'ON', highlight: true },
+      { value: 'M1001', sub: 'OFF', highlight: true },
       { value: 'M1002', sub: '1.Pals', highlight: true },
       { value: 'M1003', sub: '1.OFF', highlight: true },
+      { value: 'M1011', sub: '10ms', highlight: true },
+      { value: 'M1012', sub: '100ms', highlight: true },
       { value: 'M1013', sub: '1sn', highlight: true },
-      { value: 'M1020', sub: 'Zero', highlight: true },
+      { value: 'M1014', sub: '1dk', highlight: true },
+      { value: 'M1020', sub: 'Sıfır', highlight: true },
+      { value: 'M1021', sub: 'Borç', highlight: true },
+      { value: 'M1022', sub: 'Elde', highlight: true },
+      { value: 'M1067', sub: 'Hata', highlight: true },
     ],
   };
 
   const mCoilGroup: QuickPickGroup = {
     id: 'M',
     label: 'Röle (M)',
-    items: ['M0', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M10', 'M11', 'M12', 'M20'].map(
-      (v) => ({ value: v })
-    ),
+    items: [
+      ...['M0', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M10', 'M11', 'M12', 'M20'].map(
+        (v): QuickPickGroup['items'][number] => ({ value: v })
+      ),
+      ...(isSx2
+        ? [
+            { value: 'M1016', sub: '4h yıl', highlight: true },
+            { value: 'M1017', sub: '±30sn', highlight: true },
+            { value: 'M1200', sub: 'C200 yön', highlight: true },
+          ]
+        : []),
+      { value: 'M1068', sub: 'Hata kil.', highlight: true },
+    ],
   };
 
   const sGroup: QuickPickGroup = {
@@ -213,6 +357,23 @@ function buildQuickPickGroups(
     items: ['C0', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7'].map((v) => ({ value: v })),
   };
 
+  const wideCounterGroup: QuickPickGroup = {
+    id: 'C',
+    label: 'Sayıcı (C)',
+    items: [
+      { value: 'C200' },
+      { value: 'C201' },
+      { value: 'C202' },
+      { value: 'C235', sub: 'X0', highlight: true },
+      { value: 'C236', sub: 'X1', highlight: true },
+      { value: 'C243', sub: 'X0 / R X1', highlight: true },
+      { value: 'C245', sub: 'X0 / X1 yön', highlight: true },
+      { value: 'C247', sub: 'X0 ↑ X1 ↓', highlight: true },
+      { value: 'C251', sub: 'A/B X0-X1', highlight: true },
+      { value: 'C253', sub: 'A/B X2-X3', highlight: true },
+    ],
+  };
+
   const dGroup: QuickPickGroup = {
     id: 'D',
     label: 'Register (D)',
@@ -229,6 +390,7 @@ function buildQuickPickGroups(
             { value: 'D1110', sub: 'AD0', highlight: true },
             { value: 'D1111', sub: 'AD1', highlight: true },
             { value: 'D1112', sub: 'AD2', highlight: true },
+            { value: 'D1113', sub: 'AD3', highlight: true },
             { value: 'D1313', sub: 'RTC Sn', highlight: true },
             { value: 'D1315', sub: 'RTC Sa', highlight: true },
           ]
@@ -239,9 +401,17 @@ function buildQuickPickGroups(
   const dDestGroup: QuickPickGroup = {
     id: 'D',
     label: 'Hedef (D)',
-    items: ['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D10', 'D20', 'D50', 'D100', 'D200', 'D500'].map(
-      (v) => ({ value: v })
-    ),
+    items: [
+      ...['D0', 'D1', 'D2', 'D3', 'D4', 'D5', 'D10', 'D20', 'D50', 'D100', 'D200', 'D500'].map(
+        (v): QuickPickGroup['items'][number] => ({ value: v })
+      ),
+      ...(isSx2 && role === 'word_dest_tc'
+        ? [
+            { value: 'D1062', sub: 'AD ort.', highlight: true },
+            { value: 'D1115', sub: 'AD mod', highlight: true },
+          ]
+        : []),
+    ],
   };
 
   const kPresetGroup: QuickPickGroup = {
@@ -267,6 +437,12 @@ function buildQuickPickGroups(
     })),
   };
 
+  const kWideGroup: QuickPickGroup = {
+    id: 'K',
+    label: 'Sabit (K)',
+    items: ['K0', 'K1', 'K5', 'K100', 'K1000', 'K100000'].map((v) => ({ value: v })),
+  };
+
   const fConstGroup: QuickPickGroup = {
     id: 'F',
     label: 'Ondalık (F)',
@@ -284,14 +460,26 @@ function buildQuickPickGroups(
       return [yGroup, mCoilGroup, sGroup, tGroup, cGroup, dDestGroup];
     case 'timer':
       return [tGroup];
-    case 'counter':
+    case 'counter16':
       return [cGroup];
+    case 'counter32':
+      return [wideCounterGroup];
     case 'preset':
       return [kPresetGroup, dDestGroup];
+    case 'preset32':
+      return [kWideGroup, dDestGroup];
     case 'word_source':
       return [dGroup, kWordGroup, tGroup, cGroup];
     case 'word_dest':
+    case 'dword_reg':
+    case 'qword_reg':
       return [dDestGroup];
+    case 'word_dest_tc':
+      return [dDestGroup, tGroup, cGroup];
+    case 'dword_source':
+      return [dGroup, kWideGroup, wideCounterGroup];
+    case 'dword_dest':
+      return [dDestGroup, wideCounterGroup];
     case 'float_source':
       return [fConstGroup, dGroup];
     default:
@@ -385,114 +573,18 @@ const QuickPickPanel: React.FC<QuickPickPanelProps> = ({
   );
 };
 
+const FIELD_IDS = ['primary', 'secondary', 'tertiary', 'quaternary'] as const;
+
 function getInitialFields(
   element: CellElement,
   deviceComments: Record<string, string>,
   isNewPlacement: boolean
 ) {
-  let contactType: ContactKind = 'NO';
-  let coilType: CoilKind = 'OUT';
-  let appCmdKind: AppCmdKind = 'TMR';
-  let compareOp: CompareOperator = '=';
-  let primaryInput = 'X0';
-  let secondaryInput = 'K50';
-  let tertiaryInput = 'D10';
-  let quaternaryInput = 'M0';
-  let commentKey = '';
-
-  if (element.kind === 'CONTACT') {
-    contactType = element.contactType;
-    primaryInput = element.address;
-    commentKey = element.address;
-  } else if (element.kind === 'STL') {
-    primaryInput = element.address;
-    commentKey = element.address;
-  } else if (element.kind === 'COIL') {
-    coilType = element.coilType;
-    primaryInput = element.address;
-    commentKey = element.address;
-  } else if (element.kind === 'TMR') {
-    appCmdKind = 'TMR';
-    primaryInput = element.address;
-    secondaryInput = element.preset;
-    commentKey = element.address;
-  } else if (element.kind === 'CNT') {
-    appCmdKind = 'CNT';
-    primaryInput = element.address;
-    secondaryInput = element.preset;
-    commentKey = element.address;
-  } else if (element.kind === 'MOV') {
-    appCmdKind = 'MOV';
-    primaryInput = element.source;
-    secondaryInput = element.destination;
-    commentKey = element.destination;
-  } else if (element.kind === 'ALT') {
-    appCmdKind = element.pulsed ? 'ALTP' : 'ALT';
-    primaryInput = element.target;
-    commentKey = element.target;
-  } else if (element.kind === 'ZRST') {
-    appCmdKind = 'ZRST';
-    primaryInput = element.start;
-    secondaryInput = element.end;
-    commentKey = element.start;
-  } else if (element.kind === 'CMP') {
-    appCmdKind = 'CMP';
-    primaryInput = element.source1;
-    secondaryInput = element.source2;
-    tertiaryInput = element.destination;
-    commentKey = element.destination;
-  } else if (element.kind === 'MATH') {
-    appCmdKind = element.operator;
-    primaryInput = element.source1;
-    secondaryInput = element.source2;
-    tertiaryInput = element.destination;
-    commentKey = element.destination;
-  } else if (element.kind === 'SQR') {
-    appCmdKind = 'SQR';
-    primaryInput = element.source;
-    secondaryInput = element.destination;
-    commentKey = element.destination;
-  } else if (element.kind === 'FLOAT_MOV') {
-    appCmdKind = 'DMOVR';
-    primaryInput = element.source;
-    secondaryInput = element.destination;
-    commentKey = element.destination;
-  } else if (element.kind === 'FLOAT_MATH') {
-    appCmdKind = element.operator;
-    primaryInput = element.source1;
-    secondaryInput = element.source2;
-    tertiaryInput = element.destination;
-    commentKey = element.destination;
-  } else if (element.kind === 'FLOAT_UNARY') {
-    appCmdKind = element.operator;
-    primaryInput = element.source;
-    secondaryInput = element.destination;
-    commentKey = element.destination;
-  } else if (element.kind === 'INCDEC') {
-    appCmdKind = element.operator;
-    primaryInput = element.target;
-    commentKey = element.target;
-  } else if (element.kind === 'TRD') {
-    appCmdKind = 'TRD';
-    primaryInput = element.destination;
-    commentKey = element.destination;
-  } else if (element.kind === 'TWR') {
-    appCmdKind = element.pulsed ? 'TWRP' : 'TWR';
-    primaryInput = element.source;
-    commentKey = element.source;
-  } else if (element.kind === 'TZCP') {
-    appCmdKind = 'TZCP';
-    primaryInput = element.start1;
-    secondaryInput = element.start2;
-    tertiaryInput = element.current;
-    quaternaryInput = element.destination;
-    commentKey = element.destination;
-  } else if (element.kind === 'COMPARE') {
-    compareOp = element.operator;
-    primaryInput = element.operandA;
-    secondaryInput = element.operandB;
-    commentKey = element.operandA;
-  }
+  let inputs: string[] = ['X0'];
+  if (isOutputElement(element)) inputs = outputOperands(element);
+  else if (element.kind === 'CONTACT' || element.kind === 'STL') inputs = [element.address];
+  else if (element.kind === 'COMPARE') inputs = [element.operandA, element.operandB];
+  const commentKey = extractPrimaryAddress(element) ?? '';
 
   // Açıklama alanı asla otomatik doldurulmaz: yeni yerleştirilen elemanda boş başlar,
   // mevcut bir elemanı düzenlerken yalnızca o elemana daha önce yazılmış açıklama gösterilir.
@@ -501,14 +593,11 @@ function getInitialFields(
     : deviceComments[commentKey] ?? ('comment' in element ? element.comment ?? '' : '');
 
   return {
-    contactType,
-    coilType,
-    appCmdKind,
-    compareOp,
-    primaryInput,
-    secondaryInput,
-    tertiaryInput,
-    quaternaryInput,
+    contactType: element.kind === 'CONTACT' ? element.contactType : ('NO' as ContactKind),
+    coilType: element.kind === 'COIL' ? element.coilType : ('OUT' as CoilKind),
+    appCmd: isOutputElement(element) ? outputOpcode(element) : ('TMR' as IlOpcode),
+    compareOp: element.kind === 'COMPARE' ? element.operator : ('=' as CompareOperator),
+    inputs,
     initialComment,
     commentKey,
     extraMode: (element.kind === 'EDGE'
@@ -517,18 +606,6 @@ function getInitialFields(
         ? element.kind
         : null) as ContactExtraMode | null,
   };
-}
-
-function isMathAppCmd(cmd: AppCmdKind): cmd is MathOperator {
-  return cmd === 'ADD' || cmd === 'SUB' || cmd === 'MUL' || cmd === 'DIV';
-}
-
-function isFloatMathAppCmd(cmd: AppCmdKind): cmd is FloatMathOperator {
-  return cmd === 'DADDR' || cmd === 'DSUBR' || cmd === 'DMULR' || cmd === 'DDIVR';
-}
-
-function isIncDecAppCmd(cmd: AppCmdKind): cmd is IncDecOperator {
-  return cmd === 'INC' || cmd === 'INCP' || cmd === 'DEC' || cmd === 'DECP';
 }
 
 export const CellEditModal: React.FC<CellEditModalProps> = ({
@@ -550,16 +627,12 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
   const [contactType, setContactType] = useState<ContactKind>(initial.contactType);
   const [extraMode, setExtraMode] = useState<ContactExtraMode | null>(initial.extraMode);
   const [coilType, setCoilType] = useState<CoilKind>(initial.coilType);
-  const [appCmdKind, setAppCmdKind] = useState<AppCmdKind>(initial.appCmdKind);
+  const [appCmd, setAppCmd] = useState<IlOpcode>(initial.appCmd);
   const [compareOp, setCompareOp] = useState<CompareOperator>(initial.compareOp);
 
-  const [primaryInput, setPrimaryInput] = useState(initial.primaryInput);
-  const [secondaryInput, setSecondaryInput] = useState(initial.secondaryInput);
-  const [tertiaryInput, setTertiaryInput] = useState(initial.tertiaryInput);
-  const [quaternaryInput, setQuaternaryInput] = useState(initial.quaternaryInput);
-  const [activeField, setActiveField] = useState<
-    'primary' | 'secondary' | 'tertiary' | 'quaternary'
-  >('primary');
+  // Alan değerleri operand sırasındadır (S1, S2, S, D).
+  const [inputs, setInputs] = useState<string[]>(initial.inputs);
+  const [activeField, setActiveField] = useState(0);
   const [comment, setComment] = useState(initial.initialComment);
   const [commentTouched, setCommentTouched] = useState(false);
 
@@ -576,22 +649,8 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onCancel]);
 
-  const isAppCmd =
-    element.kind === 'TMR' ||
-    element.kind === 'CNT' ||
-    element.kind === 'MOV' ||
-    element.kind === 'ALT' ||
-    element.kind === 'ZRST' ||
-    element.kind === 'CMP' ||
-    element.kind === 'MATH' ||
-    element.kind === 'SQR' ||
-    element.kind === 'FLOAT_MOV' ||
-    element.kind === 'FLOAT_MATH' ||
-    element.kind === 'FLOAT_UNARY' ||
-    element.kind === 'INCDEC' ||
-    element.kind === 'TRD' ||
-    element.kind === 'TWR' ||
-    element.kind === 'TZCP';
+  const isCoil = element.kind === 'COIL';
+  const isAppCmd = !isCoil && isOutputElement(element);
   const isCompare = element.kind === 'COMPARE';
   const isContact =
     element.kind === 'CONTACT' ||
@@ -601,79 +660,29 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
   // NP / PN / RET adres almaz.
   const noAddress = isContact && (extraMode === 'NP' || extraMode === 'PN' || extraMode === 'RET');
   const isStepHeaderMode = isContact && (extraMode === 'STL' || extraMode === 'RET');
-  const isCoil = element.kind === 'COIL';
 
-  // Adres değiştiğinde açıklama otomatik olarak getirilmez/yazılmaz.
-  const syncCommentForAddress = (_addr: string) => {};
+  const setInput = (index: number, value: string) =>
+    setInputs((prev) => {
+      const next = [...prev];
+      next[index] = value.toUpperCase();
+      return next;
+    });
 
-  const usesSecondaryAsCommentTarget =
-    isAppCmd &&
-    (appCmdKind === 'MOV' ||
-      appCmdKind === 'SQR' ||
-      appCmdKind === 'DMOVR' ||
-      appCmdKind === 'DESQR' ||
-      appCmdKind === 'FLT');
-  const usesTertiaryAsCommentTarget =
-    isAppCmd &&
-    (appCmdKind === 'CMP' || isMathAppCmd(appCmdKind) || isFloatMathAppCmd(appCmdKind));
-  const usesQuaternaryAsCommentTarget = isAppCmd && appCmdKind === 'TZCP';
-
-  const handlePrimaryChange = (nextVal: string) => {
-    const upper = nextVal.toUpperCase();
-    setPrimaryInput(upper);
-    if (
-      !usesSecondaryAsCommentTarget &&
-      !usesTertiaryAsCommentTarget &&
-      !usesQuaternaryAsCommentTarget
-    ) {
-      syncCommentForAddress(upper);
-    }
-  };
-
-  const handleSecondaryChange = (nextVal: string) => {
-    const upper = nextVal.toUpperCase();
-    setSecondaryInput(upper);
-    if (usesSecondaryAsCommentTarget) {
-      syncCommentForAddress(upper);
-    }
-  };
-
-  const handleTertiaryChange = (nextVal: string) => {
-    const upper = nextVal.toUpperCase();
-    setTertiaryInput(upper);
-    if (usesTertiaryAsCommentTarget) {
-      syncCommentForAddress(upper);
-    }
-  };
-
-  const handleQuaternaryChange = (nextVal: string) => {
-    const upper = nextVal.toUpperCase();
-    setQuaternaryInput(upper);
-    if (usesQuaternaryAsCommentTarget) {
-      syncCommentForAddress(upper);
-    }
-  };
-
-  // Determine validation roles for primary, secondary, tertiary, and quaternary inputs
-  let primaryRole: AddressRole = 'bit_contact';
-  let secondaryRole: AddressRole | null = null;
-  let tertiaryRole: AddressRole | null = null;
-  let quaternaryRole: AddressRole | null = null;
-  let primaryLabel = 'Aygıt Adresi';
-  let secondaryLabel = '';
-  let tertiaryLabel = '';
-  let quaternaryLabel = '';
+  let fields: { label: string; role: AddressRole }[];
   let helperHint = '';
-
   if (isContact) {
-    primaryRole = 'bit_contact';
-    primaryLabel =
-      extraMode === 'STL' ? 'Adım Rölesi (S0 – S1023)' : 'Kontak Adresi (X, Y, M, S, T, C)';
-    if (extraMode === 'NP' || extraMode === 'PN') {
+    fields = [
+      {
+        role: 'bit_contact',
+        label: extraMode === 'STL' ? 'Adım Rölesi (S0 – S1023)' : 'Kontak Adresi (X, Y, M, S, T, C)',
+      },
+    ];
+    if (extraMode === 'NP') {
       helperHint =
-        extraMode === 'NP'
-          ? 'NP: solundaki kontakların sonucu 0→1 olduğunda yalnızca bir tarama boyunca iletir (diyagramda ↑).'
-          : 'PN: solundaki kontakların sonucu 1→0 olduğunda yalnızca bir tarama boyunca iletir (diyagramda ↓).';
+        'NP: solundaki kontakların sonucu 0→1 olduğunda yalnızca bir tarama boyunca iletir (diyagramda ↑).';
+    } else if (extraMode === 'PN') {
+      helperHint =
+        'PN: solundaki kontakların sonucu 1→0 olduğunda yalnızca bir tarama boyunca iletir (diyagramda ↓).';
     } else if (extraMode === 'STL') {
       helperHint =
         'STL: adım başlığıdır. Altındaki ağlar bu adım etkinken çalışır; SET S.. ile sonraki adıma geçilir. Adımların sonuna RET koyun.';
@@ -681,267 +690,60 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
       helperHint = 'RET: STL adım bloklarını kapatır; sonraki ağlar normal çalışır.';
     }
   } else if (isCoil) {
-    primaryRole = coilType === 'RST' ? 'rst_target' : 'bit_coil';
-    primaryLabel =
+    fields = [
       coilType === 'RST'
-        ? 'Sıfırlanacak Aygıt (Y, M, T, C, D)'
-        : 'Bobin Adresi (Y, M)';
+        ? { role: 'rst_target', label: 'Sıfırlanacak Aygıt (Y, M, S, T, C, D)' }
+        : { role: 'bit_coil', label: 'Bobin Adresi (Y, M, S)' },
+    ];
   } else if (isCompare) {
-    primaryRole = 'word_source';
-    secondaryRole = 'word_source';
-    primaryLabel = '1. Değer (S1: D / K / T / C)';
-    secondaryLabel = '2. Değer (S2: D / K / T / C)';
-  } else if (isAppCmd) {
-    if (appCmdKind === 'TMR') {
-      primaryRole = 'timer';
-      secondaryRole = 'preset';
-      primaryLabel = `Zamanlayıcı (T0 – T${spec.timerRange.max})`;
-      secondaryLabel = 'Süre Hedefi (K50 veya D500)';
-    } else if (appCmdKind === 'CNT') {
-      primaryRole = 'counter';
-      secondaryRole = 'preset';
-      primaryLabel = `Sayıcı (C0 – C${spec.counterRange.max})`;
-      secondaryLabel = 'Sayma Hedefi (K5 veya D10)';
-    } else if (appCmdKind === 'MOV') {
-      primaryRole = 'word_source';
-      secondaryRole = 'word_dest';
-      primaryLabel = 'Kaynak (S: K / D / T / C)';
-      secondaryLabel = `Hedef (D0 – D${spec.registerRange.max})`;
-    } else if (appCmdKind === 'SQR') {
-      primaryRole = 'word_source';
-      secondaryRole = 'word_dest';
-      primaryLabel = 'Kaynak (S: K / D / T / C)';
-      secondaryLabel = `Karekök Hedefi (D0 – D${spec.registerRange.max})`;
-      helperHint = 'SQR: S değerinin tam sayı karekökünü hesaplayıp D registerına yazar (√S).';
-    } else if (appCmdKind === 'DMOVR') {
-      primaryRole = 'float_source';
-      secondaryRole = 'word_dest';
-      primaryLabel = 'Float Kaynak (S: F10.0 / D)';
-      secondaryLabel = '32-Bit Hedef (D, D+1)';
-      helperHint = 'DMOVR: 32-bit IEEE-754 kayan noktalı sabiti (F) veya çift registerı (D, D+1) taşır.';
-    } else if (appCmdKind === 'DESQR') {
-      primaryRole = 'float_source';
-      secondaryRole = 'word_dest';
-      primaryLabel = 'Float Kaynak (S: F / D, D+1)';
-      secondaryLabel = '32-Bit Sonuç (D, D+1)';
-      helperHint = 'DESQR: 32-bit kayan noktalı karekök (√S) sonucunu (D, D+1) çiftine yazar.';
-    } else if (appCmdKind === 'FLT') {
-      primaryRole = 'word_source';
-      secondaryRole = 'word_dest';
-      primaryLabel = 'Tam Sayı Kaynak (S: K / D)';
-      secondaryLabel = '32-Bit Float Hedef (D, D+1)';
-      helperHint = 'FLT: 16-bit işaretli tam sayıyı 32-bit kayan noktalı sayıya (IEEE-754) dönüştürür.';
-    } else if (isFloatMathAppCmd(appCmdKind)) {
-      primaryRole = 'float_source';
-      secondaryRole = 'float_source';
-      tertiaryRole = 'word_dest';
-      primaryLabel = '1. Float Terim (S1: F / D)';
-      secondaryLabel = '2. Float Terim (S2: F / D)';
-      tertiaryLabel = '32-Bit Sonuç (D, D+1)';
-      helperHint = `${appCmdKind}: 32-bit IEEE-754 kayan noktalı işlem yapar ve sonucu (D, D+1) register çiftine yazar.`;
-    } else if (appCmdKind === 'ALT' || appCmdKind === 'ALTP') {
-      primaryRole = 'bit_coil';
-      primaryLabel = 'Flip-Flop Hedef Biti (Y / M)';
-      helperHint =
-        appCmdKind === 'ALTP'
-          ? 'ALTP: girişin her yükselen kenarında hedef biti bir kez tersler (tek butonla aç/kapa).'
-          : 'ALT: giriş açık kaldığı sürece her taramada tersler. Tek butonla aç/kapa için ALTP veya LDP kontak kullanın.';
-    } else if (appCmdKind === 'ZRST') {
-      primaryRole = 'rst_target';
-      secondaryRole = 'rst_target';
-      primaryLabel = 'Başlangıç Aygıtı (S1)';
-      secondaryLabel = 'Bitiş Aygıtı (S2)';
-      helperHint = 'S1–S2 arasındaki aynı tip tüm aygıtları toplu sıfırlar (örn. Y0..Y5, C0..C1).';
-    } else if (appCmdKind === 'CMP') {
-      primaryRole = 'word_source';
-      secondaryRole = 'word_source';
-      tertiaryRole = 'bit_coil';
-      primaryLabel = '1. Değer (S1)';
-      secondaryLabel = '2. Değer (S2)';
-      tertiaryLabel = 'Sonuç Başlangıç Biti (D: Y / M)';
-      helperHint = 'S1>S2 → D, S1=S2 → D+1, S1<S2 → D+2 bitlerini aktif eder.';
-    } else if (isMathAppCmd(appCmdKind)) {
-      primaryRole = 'word_source';
-      secondaryRole = 'word_source';
-      tertiaryRole = 'word_dest';
-      primaryLabel = '1. Terim (S1)';
-      secondaryLabel = '2. Terim (S2)';
-      tertiaryLabel = 'Sonuç Registerı (D)';
-      if (appCmdKind === 'DIV') {
-        helperHint = 'DIV: Bölüm D registerına, kalan (mod) D+1 registerına yazılır.';
-      } else {
-        helperHint = `${appCmdKind}: S1 ve S2 işlenip sonuç D registerına yazılır (M1020–M1022 güncellenir).`;
-      }
-    } else if (isIncDecAppCmd(appCmdKind)) {
-      primaryRole = 'word_dest';
-      primaryLabel = `Hedef Register (D0 – D${spec.registerRange.max})`;
-      helperHint = appCmdKind.endsWith('P')
-        ? `${appCmdKind}: Yalnızca yükselen kenarda hedef registerı 1 ${appCmdKind.startsWith('INC') ? 'artırır' : 'azaltır'}.`
-        : `${appCmdKind}: Hat enerjiliyken her taramada hedef registerı 1 ${appCmdKind.startsWith('INC') ? 'artırır' : 'azaltır'}.`;
-    } else if (appCmdKind === 'TRD') {
-      primaryRole = 'word_dest';
-      primaryLabel = 'RTC Hedef Başlangıç (D)';
-      helperHint = 'RTC (D1319..D1313) verisini 7 ardışık registera kopyalar (Yıl→D, Saat→D+4, Dk→D+5, Sn→D+6).';
-    } else if (appCmdKind === 'TWR' || appCmdKind === 'TWRP') {
-      primaryRole = 'word_dest';
-      primaryLabel = 'RTC Kaynak Tablo Başlangıcı (S)';
-      helperHint = `${appCmdKind}: S..S+6 (Yıl, Hafta Günü, Ay, Gün, Saat, Dk, Sn) tablosunu dahili RTC (D1313–D1319) saatine yazar.`;
-    } else if (appCmdKind === 'TZCP') {
-      primaryRole = 'word_dest';
-      secondaryRole = 'word_dest';
-      tertiaryRole = 'word_dest';
-      quaternaryRole = 'bit_coil';
-      primaryLabel = 'Alt Zaman (S1: D..D+2)';
-      secondaryLabel = 'Üst Zaman (S2: D..D+2)';
-      tertiaryLabel = 'Mevcut Zaman (S: D..D+2)';
-      quaternaryLabel = 'Çıkış Başlangıç (D: M / Y)';
-      helperHint = 'TZCP: 3-kelimelik (Saat, Dk, Sn) zamanları kıyaslar: S<S1 → D, S1≤S≤S2 → D+1, S>S2 → D+2.';
-    }
+    fields = [
+      { role: 'word_source', label: '1. Değer (S1: D / K / T / C)' },
+      { role: 'word_source', label: '2. Değer (S2: D / K / T / C)' },
+    ];
+  } else {
+    const form = getAppCmdForm(appCmd, spec);
+    fields = (getOutputSpec(appCmd)?.operands ?? []).map((operand, index) => ({
+      role: operand.role,
+      label: form.labels[index],
+    }));
+    helperHint = form.hint;
   }
 
-  const rawPrimaryValidation = validateAddress(primaryInput, primaryRole, model);
-  const primaryValidation: typeof rawPrimaryValidation = noAddress
-    ? { valid: true, parsed: { raw: '', normalized: '', prefix: 'M', numericText: '', numericValue: 0, isOctal: false, isSpecialRelay: false } }
-    : extraMode === 'STL' && isContact && rawPrimaryValidation.valid && rawPrimaryValidation.parsed?.prefix !== 'S'
-      ? { valid: false, error: 'STL adresi bir adım rölesi olmalıdır (örn. S0, S10).' }
-      : rawPrimaryValidation;
-  const stepPlacementError =
-    isStepHeaderMode && !canPlaceStepHeader
+  const validations = noAddress
+    ? []
+    : fields.map(({ role }, index) => {
+        const result = validateAddress(inputs[index] ?? '', role, model);
+        return isContact && extraMode === 'STL' && result.valid && result.parsed?.prefix !== 'S'
+          ? { valid: false, error: 'STL adresi bir adım rölesi olmalıdır (örn. S0, S10).' }
+          : result;
+      });
+  // Komutun bütünü: ardışık register aralığı ve ZRST sırası gibi tek alana bağlı olmayan kurallar
+  const appCmdSpec = isAppCmd ? getOutputSpec(appCmd) : undefined;
+  const appCmdBuild = appCmdSpec ? buildOutputElement(appCmdSpec, inputs, model) : null;
+
+  const firstError =
+    (isStepHeaderMode && !canPlaceStepHeader
       ? 'STL ve RET yalnızca boş bir ağın ilk hücresine yerleştirilebilir. Önce F11 ile yeni bir ağ ekleyin.'
-      : null;
-  const secondaryValidation = secondaryRole
-    ? validateAddress(secondaryInput, secondaryRole, model)
-    : { valid: true };
-  const tertiaryValidation = tertiaryRole
-    ? validateAddress(tertiaryInput, tertiaryRole, model)
-    : { valid: true };
-  const quaternaryValidation = quaternaryRole
-    ? validateAddress(quaternaryInput, quaternaryRole, model)
-    : { valid: true };
+      : null) ??
+    (isAppCmd ? unsupportedByModel(appCmd, model) : null) ??
+    validations.find((result) => !result.valid)?.error ??
+    (appCmdBuild && !appCmdBuild.ok ? appCmdBuild.error : null);
+  const isFormValid = !firstError && validations.every((result) => result.valid);
+  const warnings = validations.map((result) => result.warning).filter((text) => text !== undefined);
 
-  const zrstValidation =
-    isAppCmd && appCmdKind === 'ZRST'
-      ? validateZrstRange(primaryInput, secondaryInput, model)
-      : { valid: true };
-
-  const rtcSupportError =
-    isAppCmd &&
-    (appCmdKind === 'TRD' || appCmdKind === 'TWR' || appCmdKind === 'TWRP') &&
-    !spec.hasRtc
-      ? `${appCmdKind} komutu yalnızca dahili RTC bulunan DVP-SX2 modelinde desteklenir (seçili model: ${model}).`
-      : null;
-
-  const isFormValid =
-    !stepPlacementError &&
-    !rtcSupportError &&
-    primaryValidation.valid &&
-    secondaryValidation.valid &&
-    tertiaryValidation.valid &&
-    quaternaryValidation.valid &&
-    zrstValidation.valid;
-
-  const firstError = stepPlacementError
-    ? stepPlacementError
-    : rtcSupportError
-    ? rtcSupportError
-    : !primaryValidation.valid
-      ? primaryValidation.error
-      : !secondaryValidation.valid && 'error' in secondaryValidation
-        ? secondaryValidation.error
-        : !tertiaryValidation.valid && 'error' in tertiaryValidation
-          ? tertiaryValidation.error
-          : !quaternaryValidation.valid && 'error' in quaternaryValidation
-            ? quaternaryValidation.error
-            : !zrstValidation.valid && 'error' in zrstValidation
-              ? zrstValidation.error
-              : null;
-
-  const handleSwitchAppCmd = (nextKind: AppCmdKind) => {
-    setAppCmdKind(nextKind);
-    setActiveField('primary');
+  const handleSwitchAppCmd = (nextCmd: IlOpcode) => {
+    setAppCmd(nextCmd);
+    setInputs(getAppCmdForm(nextCmd, spec).defaults);
+    setActiveField(0);
+    setComment('');
     setCommentTouched(false);
-    if (nextKind === 'TMR') {
-      setPrimaryInput('T0');
-      setSecondaryInput('K50');
-      setComment('');
-    } else if (nextKind === 'CNT') {
-      setPrimaryInput('C0');
-      setSecondaryInput('K5');
-      setComment('');
-    } else if (nextKind === 'MOV') {
-      setPrimaryInput('K100');
-      setSecondaryInput('D0');
-      setComment('');
-    } else if (nextKind === 'SQR') {
-      setPrimaryInput('D0');
-      setSecondaryInput('D2');
-      setComment('');
-    } else if (nextKind === 'DMOVR') {
-      setPrimaryInput('F10.000');
-      setSecondaryInput('D10');
-      setComment('');
-    } else if (nextKind === 'DESQR') {
-      setPrimaryInput('D30');
-      setSecondaryInput('D40');
-      setComment('');
-    } else if (nextKind === 'FLT') {
-      setPrimaryInput('D0');
-      setSecondaryInput('D10');
-      setComment('');
-    } else if (isFloatMathAppCmd(nextKind)) {
-      setPrimaryInput('D10');
-      setSecondaryInput('D20');
-      setTertiaryInput('D30');
-      setComment('');
-    } else if (nextKind === 'ALT' || nextKind === 'ALTP') {
-      setPrimaryInput('Y0');
-      setComment('');
-    } else if (nextKind === 'ZRST') {
-      setPrimaryInput('Y0');
-      setSecondaryInput('Y5');
-      setComment('');
-    } else if (nextKind === 'CMP') {
-      setPrimaryInput(model === 'DVP-SX2' ? 'D1110' : 'D0');
-      setSecondaryInput('K500');
-      setTertiaryInput('M0');
-      setComment('');
-    } else if (isMathAppCmd(nextKind)) {
-      setPrimaryInput('D0');
-      setSecondaryInput(nextKind === 'DIV' ? 'K5' : 'D2');
-      setTertiaryInput('D10');
-      setComment('');
-    } else if (isIncDecAppCmd(nextKind)) {
-      setPrimaryInput('D0');
-      setComment('');
-    } else if (nextKind === 'TRD' || nextKind === 'TWR' || nextKind === 'TWRP') {
-      setPrimaryInput('D20');
-      setComment('');
-    } else if (nextKind === 'TZCP') {
-      setPrimaryInput('D10');
-      setSecondaryInput('D20');
-      setTertiaryInput('D0');
-      setQuaternaryInput('M0');
-      setComment('');
-    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isFormValid || !primaryValidation.parsed) return;
+    if (!isFormValid) return;
 
-    const pNorm = primaryValidation.parsed.normalized;
-    const sNorm =
-      secondaryRole && 'parsed' in secondaryValidation && secondaryValidation.parsed
-        ? secondaryValidation.parsed.normalized
-        : secondaryInput.trim().toUpperCase();
-    const tNorm =
-      tertiaryRole && 'parsed' in tertiaryValidation && tertiaryValidation.parsed
-        ? tertiaryValidation.parsed.normalized
-        : tertiaryInput.trim().toUpperCase();
-    const qNorm =
-      quaternaryRole && 'parsed' in quaternaryValidation && quaternaryValidation.parsed
-        ? quaternaryValidation.parsed.normalized
-        : quaternaryInput.trim().toUpperCase();
+    const [first, second] = validations.map((result) => result.parsed?.normalized ?? '');
     const cleanComment = comment.trim() || undefined;
     const originalElementComment = 'comment' in element ? element.comment : undefined;
 
@@ -962,15 +764,15 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
     } else if (isContact && extraMode === 'RET') {
       onSaveProp({ kind: 'RET' }, undefined);
     } else if (isContact && extraMode === 'STL') {
-      onSave({ kind: 'STL', address: pNorm, comment: cleanComment }, comment);
+      onSave({ kind: 'STL', address: first, comment: cleanComment }, comment);
     } else if (isContact) {
       onSave(
-        { kind: 'CONTACT', contactType, address: pNorm, comment: cleanComment },
+        { kind: 'CONTACT', contactType, address: first, comment: cleanComment },
         comment
       );
     } else if (isCoil) {
       onSave(
-        { kind: 'COIL', coilType, address: pNorm, comment: cleanComment },
+        { kind: 'COIL', coilType, address: first, comment: cleanComment },
         comment
       );
     } else if (isCompare) {
@@ -978,150 +780,22 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
         {
           kind: 'COMPARE',
           operator: compareOp,
-          operandA: pNorm,
-          operandB: sNorm,
+          operandA: first,
+          operandB: second,
           comment: cleanComment,
         },
         comment
       );
-    } else if (isAppCmd) {
-      if (appCmdKind === 'TMR') {
-        onSave({ kind: 'TMR', address: pNorm, preset: sNorm, comment: cleanComment }, comment);
-      } else if (appCmdKind === 'CNT') {
-        onSave({ kind: 'CNT', address: pNorm, preset: sNorm, comment: cleanComment }, comment);
-      } else if (appCmdKind === 'MOV') {
-        onSave(
-          { kind: 'MOV', source: pNorm, destination: sNorm, comment: cleanComment },
-          comment
-        );
-      } else if (appCmdKind === 'SQR') {
-        onSave(
-          { kind: 'SQR', source: pNorm, destination: sNorm, comment: cleanComment },
-          comment
-        );
-      } else if (appCmdKind === 'DMOVR') {
-        onSave(
-          { kind: 'FLOAT_MOV', source: pNorm, destination: sNorm, comment: cleanComment },
-          comment
-        );
-      } else if (appCmdKind === 'DESQR' || appCmdKind === 'FLT') {
-        onSave(
-          {
-            kind: 'FLOAT_UNARY',
-            operator: appCmdKind,
-            source: pNorm,
-            destination: sNorm,
-            comment: cleanComment,
-          },
-          comment
-        );
-      } else if (isFloatMathAppCmd(appCmdKind)) {
-        onSave(
-          {
-            kind: 'FLOAT_MATH',
-            operator: appCmdKind,
-            source1: pNorm,
-            source2: sNorm,
-            destination: tNorm,
-            comment: cleanComment,
-          },
-          comment
-        );
-      } else if (appCmdKind === 'ALT' || appCmdKind === 'ALTP') {
-        onSave(
-          { kind: 'ALT', target: pNorm, pulsed: appCmdKind === 'ALTP' || undefined, comment: cleanComment },
-          comment
-        );
-      } else if (appCmdKind === 'ZRST') {
-        onSave({ kind: 'ZRST', start: pNorm, end: sNorm, comment: cleanComment }, comment);
-      } else if (appCmdKind === 'CMP') {
-        onSave(
-          {
-            kind: 'CMP',
-            source1: pNorm,
-            source2: sNorm,
-            destination: tNorm,
-            comment: cleanComment,
-          },
-          comment
-        );
-      } else if (isMathAppCmd(appCmdKind)) {
-        onSave(
-          {
-            kind: 'MATH',
-            operator: appCmdKind,
-            source1: pNorm,
-            source2: sNorm,
-            destination: tNorm,
-            comment: cleanComment,
-          },
-          comment
-        );
-      } else if (isIncDecAppCmd(appCmdKind)) {
-        onSave(
-          { kind: 'INCDEC', operator: appCmdKind, target: pNorm, comment: cleanComment },
-          comment
-        );
-      } else if (appCmdKind === 'TRD') {
-        onSave({ kind: 'TRD', destination: pNorm, comment: cleanComment }, comment);
-      } else if (appCmdKind === 'TWR' || appCmdKind === 'TWRP') {
-        onSave(
-          { kind: 'TWR', pulsed: appCmdKind === 'TWRP', source: pNorm, comment: cleanComment },
-          comment
-        );
-      } else if (appCmdKind === 'TZCP') {
-        onSave(
-          {
-            kind: 'TZCP',
-            start1: pNorm,
-            start2: sNorm,
-            current: tNorm,
-            destination: qNorm,
-            comment: cleanComment,
-          },
-          comment
-        );
-      }
+    } else if (appCmdBuild?.ok) {
+      onSave({ ...appCmdBuild.element, comment: cleanComment }, comment);
     }
   };
 
-  const activeQuickRole =
-    activeField === 'quaternary' && quaternaryRole
-      ? quaternaryRole
-      : activeField === 'tertiary' && tertiaryRole
-        ? tertiaryRole
-        : activeField === 'secondary' && secondaryRole
-          ? secondaryRole
-          : primaryRole;
-
-  const activeQuickValue =
-    activeField === 'quaternary' && quaternaryRole
-      ? quaternaryInput
-      : activeField === 'tertiary' && tertiaryRole
-        ? tertiaryInput
-        : activeField === 'secondary' && secondaryRole
-          ? secondaryInput
-          : primaryInput;
+  const activeIndex = Math.min(activeField, fields.length - 1);
 
   const handleQuickPick = (val: string) => {
-    if (activeField === 'quaternary' && quaternaryRole) {
-      handleQuaternaryChange(val);
-    } else if (activeField === 'tertiary' && tertiaryRole) {
-      handleTertiaryChange(val);
-      if (quaternaryRole) {
-        setActiveField('quaternary');
-      }
-    } else if (activeField === 'secondary' && secondaryRole) {
-      handleSecondaryChange(val);
-      if (tertiaryRole) {
-        setActiveField('tertiary');
-      }
-    } else {
-      handlePrimaryChange(val);
-      if (secondaryRole) {
-        setActiveField('secondary');
-      }
-    }
+    setInput(activeIndex, val);
+    if (activeIndex + 1 < fields.length) setActiveField(activeIndex + 1);
   };
 
   const modalTitle = isContact
@@ -1134,15 +808,15 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
       ? 'Çıkış / Mühür Bobini Düzenle'
       : isCompare
         ? 'Karşılaştırma Kontağı Düzenle'
-        : `Uygulama Komutu Düzenle (${appCmdKind})`;
+        : `Uygulama Komutu Düzenle (${appCmd})`;
 
-  const gridColsClass = quaternaryRole
-    ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5'
-    : tertiaryRole
-      ? 'grid grid-cols-1 sm:grid-cols-3 gap-2.5'
-      : secondaryRole
-        ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5'
-        : '';
+  const gridColsClass = [
+    '',
+    '',
+    'grid grid-cols-1 sm:grid-cols-2 gap-2.5',
+    'grid grid-cols-1 sm:grid-cols-3 gap-2.5',
+    'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5',
+  ][fields.length];
 
   return (
     <div
@@ -1184,8 +858,8 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
                   type="button"
                   onClick={() => {
                     setContactType(ct.id);
-                    if (extraMode === 'STL' && /^S\d+$/.test(primaryInput.trim().toUpperCase())) {
-                      setPrimaryInput('X0');
+                    if (extraMode === 'STL' && /^S\d+$/.test((inputs[0] ?? '').trim())) {
+                      setInput(0, 'X0');
                     }
                     setExtraMode(null);
                   }}
@@ -1206,8 +880,8 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
                   data-testid={`contact-extra-${xt.id}`}
                   onClick={() => {
                     setExtraMode(xt.id);
-                    if (xt.id === 'STL' && !/^S\d+$/.test(primaryInput.trim().toUpperCase())) {
-                      setPrimaryInput('S0');
+                    if (xt.id === 'STL' && !/^S\d+$/.test((inputs[0] ?? '').trim())) {
+                      setInput(0, 'S0');
                     }
                   }}
                   className={`min-h-[42px] px-2 py-1 rounded border text-center transition-colors cursor-pointer ${
@@ -1249,36 +923,26 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
                   <div className="text-[10px] font-semibold uppercase tracking-wide text-[#64748B]">
                     {grp.label}
                   </div>
-                  <div
-                    className={`grid gap-1 ${
-                      grp.items.length === 5 ? 'grid-cols-5' : 'grid-cols-4'
-                    }`}
-                  >
+                  <div className="grid grid-cols-5 gap-1">
                     {grp.items.map((cmd) => {
-                      const requiresRtc =
-                        cmd.id === 'TRD' || cmd.id === 'TWR' || cmd.id === 'TWRP';
-                      const isDisabled = requiresRtc && !spec.hasRtc;
+                      const modelError = unsupportedByModel(cmd, model);
                       return (
                         <button
-                          key={cmd.id}
+                          key={cmd}
                           type="button"
-                          disabled={isDisabled}
-                          data-testid={`app-cmd-${cmd.id}`}
-                          title={
-                            isDisabled
-                              ? `${cmd.short} yalnızca dahili RTC bulunan DVP-SX2 modelinde desteklenir (${model} desteklemez)`
-                              : cmd.short
-                          }
-                          onClick={() => handleSwitchAppCmd(cmd.id)}
-                          className={`min-h-[34px] px-1.5 py-1 rounded border text-xs font-mono font-bold transition-colors ${
-                            isDisabled
+                          disabled={modelError !== null}
+                          data-testid={`app-cmd-${cmd}`}
+                          title={modelError ?? cmd}
+                          onClick={() => handleSwitchAppCmd(cmd)}
+                          className={`min-h-[34px] px-1 py-1 rounded border text-xs font-mono font-bold transition-colors ${
+                            modelError
                               ? 'bg-[#F1F5F9] border-[#E2E8F0] text-[#94A3B8] cursor-not-allowed'
-                              : appCmdKind === cmd.id
+                              : appCmd === cmd
                                 ? 'bg-[#0B4EA2] border-[#0B4EA2] text-white cursor-pointer'
                                 : 'bg-white border-[#CBD2DC] text-[#334155] hover:bg-[#EDF4FC] hover:border-[#0B4EA2] cursor-pointer'
                           }`}
                         >
-                          {cmd.short}
+                          {cmd}
                         </button>
                       );
                     })}
@@ -1315,123 +979,44 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
           {/* Address Input Fields */}
           {!noAddress && (
           <div className={gridColsClass}>
-            <div>
-              <label
-                htmlFor="cell-primary-input"
-                className="block text-[11px] font-medium text-[#475569] mb-1"
-              >
-                {primaryLabel}
-              </label>
-              <input
-                id="cell-primary-input"
-                type="text"
-                autoComplete="off"
-                autoCorrect="off"
-                autoCapitalize="characters"
-                spellCheck={false}
-                enterKeyHint="done"
-                value={primaryInput}
-                onFocus={() => setActiveField('primary')}
-                onChange={(e) => handlePrimaryChange(e.target.value)}
-                className={`w-full h-10 px-3 rounded border font-mono text-sm font-semibold text-[#0F172A] focus:outline-none focus:ring-2 ${
-                  !primaryValidation.valid
-                    ? 'border-[#DC2626] focus:ring-[#DC2626]/30 bg-[#FEF2F2]/40'
-                    : activeField === 'primary'
-                      ? 'border-[#0B4EA2] focus:ring-[#0B4EA2]/25 bg-white'
-                      : 'border-[#B8C2D1] focus:ring-[#0B4EA2]/25 bg-white'
-                }`}
-              />
-            </div>
-
-            {secondaryRole && (
-              <div>
-                <label
-                  htmlFor="cell-secondary-input"
-                  className="block text-[11px] font-medium text-[#475569] mb-1"
-                >
-                  {secondaryLabel}
-                </label>
-                <input
-                  id="cell-secondary-input"
-                  type="text"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="characters"
-                  spellCheck={false}
-                  enterKeyHint="done"
-                  value={secondaryInput}
-                  onFocus={() => setActiveField('secondary')}
-                  onChange={(e) => handleSecondaryChange(e.target.value)}
-                  className={`w-full h-10 px-3 rounded border font-mono text-sm font-semibold text-[#0F172A] focus:outline-none focus:ring-2 ${
-                    !secondaryValidation.valid || !zrstValidation.valid
-                      ? 'border-[#DC2626] focus:ring-[#DC2626]/30 bg-[#FEF2F2]/40'
-                      : activeField === 'secondary'
-                        ? 'border-[#0B4EA2] focus:ring-[#0B4EA2]/25 bg-white'
-                        : 'border-[#B8C2D1] focus:ring-[#0B4EA2]/25 bg-white'
-                  }`}
-                />
-              </div>
-            )}
-
-            {tertiaryRole && (
-              <div>
-                <label
-                  htmlFor="cell-tertiary-input"
-                  className="block text-[11px] font-medium text-[#475569] mb-1"
-                >
-                  {tertiaryLabel}
-                </label>
-                <input
-                  id="cell-tertiary-input"
-                  type="text"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="characters"
-                  spellCheck={false}
-                  enterKeyHint="done"
-                  value={tertiaryInput}
-                  onFocus={() => setActiveField('tertiary')}
-                  onChange={(e) => handleTertiaryChange(e.target.value)}
-                  className={`w-full h-10 px-3 rounded border font-mono text-sm font-semibold text-[#0F172A] focus:outline-none focus:ring-2 ${
-                    !tertiaryValidation.valid
-                      ? 'border-[#DC2626] focus:ring-[#DC2626]/30 bg-[#FEF2F2]/40'
-                      : activeField === 'tertiary'
-                        ? 'border-[#0B4EA2] focus:ring-[#0B4EA2]/25 bg-white'
-                        : 'border-[#B8C2D1] focus:ring-[#0B4EA2]/25 bg-white'
-                  }`}
-                />
-              </div>
-            )}
-
-            {quaternaryRole && (
-              <div>
-                <label
-                  htmlFor="cell-quaternary-input"
-                  className="block text-[11px] font-medium text-[#475569] mb-1"
-                >
-                  {quaternaryLabel}
-                </label>
-                <input
-                  id="cell-quaternary-input"
-                  type="text"
-                  autoComplete="off"
-                  autoCorrect="off"
-                  autoCapitalize="characters"
-                  spellCheck={false}
-                  enterKeyHint="done"
-                  value={quaternaryInput}
-                  onFocus={() => setActiveField('quaternary')}
-                  onChange={(e) => handleQuaternaryChange(e.target.value)}
-                  className={`w-full h-10 px-3 rounded border font-mono text-sm font-semibold text-[#0F172A] focus:outline-none focus:ring-2 ${
-                    !quaternaryValidation.valid
-                      ? 'border-[#DC2626] focus:ring-[#DC2626]/30 bg-[#FEF2F2]/40'
-                      : activeField === 'quaternary'
-                        ? 'border-[#0B4EA2] focus:ring-[#0B4EA2]/25 bg-white'
-                        : 'border-[#B8C2D1] focus:ring-[#0B4EA2]/25 bg-white'
-                  }`}
-                />
-              </div>
-            )}
+            {fields.map((field, index) => {
+              const inputId = `cell-${FIELD_IDS[index]}-input`;
+              const invalid =
+                !validations[index].valid ||
+                (appCmdBuild !== null &&
+                  !appCmdBuild.ok &&
+                  (appCmdBuild.operandIndex === index ||
+                    (appCmd === 'ZRST' && index === 1)));
+              return (
+                <div key={inputId}>
+                  <label
+                    htmlFor={inputId}
+                    className="block text-[11px] font-medium text-[#475569] mb-1"
+                  >
+                    {field.label}
+                  </label>
+                  <input
+                    id={inputId}
+                    type="text"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    enterKeyHint="done"
+                    value={inputs[index] ?? ''}
+                    onFocus={() => setActiveField(index)}
+                    onChange={(e) => setInput(index, e.target.value)}
+                    className={`w-full h-10 px-3 rounded border font-mono text-sm font-semibold text-[#0F172A] focus:outline-none focus:ring-2 ${
+                      invalid
+                        ? 'border-[#DC2626] focus:ring-[#DC2626]/30 bg-[#FEF2F2]/40'
+                        : activeIndex === index
+                          ? 'border-[#0B4EA2] focus:ring-[#0B4EA2]/25 bg-white'
+                          : 'border-[#B8C2D1] focus:ring-[#0B4EA2]/25 bg-white'
+                    }`}
+                  />
+                </div>
+              );
+            })}
           </div>
           )}
 
@@ -1449,10 +1034,10 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
             </div>
           )}
 
-          {primaryValidation.valid && primaryValidation.warning && (
+          {!firstError && warnings.length > 0 && (
             <div className="flex items-start gap-2 text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded p-2.5">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>{primaryValidation.warning}</span>
+              <span>{warnings[0]}</span>
             </div>
           )}
 
@@ -1460,9 +1045,9 @@ export const CellEditModal: React.FC<CellEditModalProps> = ({
           {!noAddress && (
             <QuickPickPanel
               key={extraMode === 'STL' ? 'steps' : 'all'}
-              role={activeQuickRole}
+              role={fields[activeIndex].role}
               model={model}
-              selectedValue={activeQuickValue}
+              selectedValue={inputs[activeIndex] ?? ''}
               onPick={handleQuickPick}
               stepOnly={isContact && extraMode === 'STL'}
             />

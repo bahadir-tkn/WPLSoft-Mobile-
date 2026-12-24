@@ -5,6 +5,8 @@ import type {
   FunctionToolId,
   LadderProgram,
 } from './types/plc';
+import { collectRegisterFormats } from './core/deviceValues';
+import { isOutputElement, outputOperands, primaryOutputAddress } from './core/instructionSet';
 import { FUNCTION_TOOLBAR_ITEMS, PLC_MODELS } from './core/plcModels';
 import { useLadderEditor } from './hooks/useLadderEditor';
 import { usePlcSimulator } from './hooks/usePlcSimulator';
@@ -77,173 +79,25 @@ const VALID_FUNCTION_KEYS = new Set<string>([
   'F12',
 ]);
 
-function isEditableWordDevice(raw: string): boolean {
-  const norm = raw.trim().toUpperCase();
-  return norm.startsWith('D') || norm.startsWith('T') || norm.startsWith('C');
-}
-
+/** Çevrimiçiyken tıklanan hücre için zorlanacak bit veya değeri değiştirilecek aygıtlar. */
 function buildOnlineTargetForElement(
   el: CellElement,
   deviceComments: Record<string, string>
 ): OnlineTargetDescriptor | null {
-  const uniqueWordAddrs = (candidates: string[]): string[] => {
-    const out: string[] = [];
-    for (const raw of candidates) {
-      const norm = raw.trim().toUpperCase();
-      if (isEditableWordDevice(norm) && !out.includes(norm)) {
-        out.push(norm);
-      }
-    }
-    return out;
-  };
+  let candidates: string[];
+  if (el.kind === 'CONTACT' || el.kind === 'STL') candidates = [el.address];
+  else if (el.kind === 'COMPARE') candidates = [el.operandA, el.operandB];
+  else if (isOutputElement(el)) candidates = [primaryOutputAddress(el), ...outputOperands(el)];
+  else return null;
 
-  switch (el.kind) {
-    case 'CONTACT': {
-      const addr = el.address.trim().toUpperCase();
-      if (addr.startsWith('T') || addr.startsWith('C')) {
-        return {
-          mode: 'value',
-          addresses: [addr],
-          comment: deviceComments[addr] ?? el.comment,
-        };
-      }
-      return {
-        mode: 'bit',
-        address: addr,
-        comment: deviceComments[addr] ?? el.comment,
-      };
-    }
-
-    case 'COIL': {
-      const addr = el.address.trim().toUpperCase();
-      if (addr.startsWith('T') || addr.startsWith('C') || addr.startsWith('D')) {
-        return {
-          mode: 'value',
-          addresses: [addr],
-          comment: deviceComments[addr] ?? el.comment,
-        };
-      }
-      return {
-        mode: 'bit',
-        address: addr,
-        comment: deviceComments[addr] ?? el.comment,
-      };
-    }
-
-    case 'STL': {
-      const addr = el.address.trim().toUpperCase();
-      return {
-        mode: 'bit',
-        address: addr,
-        comment: deviceComments[addr] ?? el.comment,
-      };
-    }
-
-    case 'ALT': {
-      const addr = el.target.trim().toUpperCase();
-      return {
-        mode: 'bit',
-        address: addr,
-        comment: deviceComments[addr] ?? el.comment,
-      };
-    }
-
-    case 'TMR':
-    case 'CNT': {
-      const addrs = uniqueWordAddrs([el.address, el.preset]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[el.address] ?? el.comment }
-        : null;
-    }
-
-    case 'COMPARE': {
-      const addrs = uniqueWordAddrs([el.operandA, el.operandB]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[addrs[0]] ?? el.comment }
-        : null;
-    }
-
-    case 'MOV': {
-      const addrs = uniqueWordAddrs([el.destination, el.source]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[el.destination] ?? el.comment }
-        : null;
-    }
-
-    case 'CMP': {
-      const addrs = uniqueWordAddrs([el.source1, el.source2]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[addrs[0]] ?? el.comment }
-        : null;
-    }
-
-    case 'MATH': {
-      const addrs = uniqueWordAddrs([el.destination, el.source1, el.source2]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[el.destination] ?? el.comment }
-        : null;
-    }
-
-    case 'INCDEC': {
-      const addrs = uniqueWordAddrs([el.target]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[el.target] ?? el.comment }
-        : null;
-    }
-
-    case 'TRD': {
-      const addrs = uniqueWordAddrs([el.destination]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[el.destination] ?? el.comment }
-        : null;
-    }
-
-    case 'TWR': {
-      const addrs = uniqueWordAddrs([el.source]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[el.source] ?? el.comment }
-        : null;
-    }
-
-    case 'SQR':
-    case 'FLOAT_MOV':
-    case 'FLOAT_UNARY': {
-      const addrs = uniqueWordAddrs([el.destination, el.source]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[el.destination] ?? el.comment }
-        : null;
-    }
-
-    case 'FLOAT_MATH': {
-      const addrs = uniqueWordAddrs([el.destination, el.source1, el.source2]);
-      return addrs.length > 0
-        ? { mode: 'value', addresses: addrs, comment: deviceComments[el.destination] ?? el.comment }
-        : null;
-    }
-
-    case 'TZCP': {
-      const addrs = uniqueWordAddrs([el.current, el.start1, el.start2]);
-      if (addrs.length > 0) {
-        return { mode: 'value', addresses: addrs, comment: deviceComments[el.destination] ?? el.comment };
-      }
-      return {
-        mode: 'bit',
-        address: el.destination.trim().toUpperCase(),
-        comment: deviceComments[el.destination] ?? el.comment,
-      };
-    }
-
-    case 'ZRST': {
-      const addrs = uniqueWordAddrs([el.start, el.end]);
-      if (addrs.length > 0) {
-        return { mode: 'value', addresses: addrs, comment: el.comment };
-      }
-      return { mode: 'bit', address: el.start.trim().toUpperCase(), comment: el.comment };
-    }
-
-    default:
-      return null;
-  }
+  const devices = [...new Set(candidates.map((raw) => raw.trim().toUpperCase()))].filter((a) => !/^[KF]/.test(a));
+  if (devices.length === 0) return null;
+  const words = devices.filter((address) => /^[DTC]/.test(address));
+  const shown = words[0] ?? devices[0];
+  const comment = deviceComments[shown] ?? ('comment' in el ? el.comment : undefined);
+  return words.length > 0
+    ? { mode: 'value', addresses: words, comment }
+    : { mode: 'bit', address: shown, comment };
 }
 
 export default function App() {
@@ -306,6 +160,7 @@ export default function App() {
   }, []);
 
   const editor = useLadderEditor(showToast, isOnlineMode);
+  const registerFormats = useMemo(() => collectRegisterFormats(editor.program), [editor.program]);
   const simulator = usePlcSimulator(
     editor.program,
     isOnlineMode,
@@ -553,6 +408,7 @@ export default function App() {
       {simulator.isOnline ? (
         <OnlineSimBar
           running={simulator.simState.running}
+          paused={simulator.isPaused}
           scanCount={simulator.simState.scanCount}
           scanTimeMs={simulator.simState.scanTimeMs}
           speedMultiplier={simulator.speedMultiplier}
@@ -680,6 +536,8 @@ export default function App() {
               onSetRegisterValue={simulator.setRegisterValue}
               onSyncRtcNow={simulator.syncRtcNow}
               onShiftRtcSeconds={simulator.shiftRtcSeconds}
+              onSetRtcTime={simulator.setRtcTime}
+              registerFormats={registerFormats}
             />
           </Suspense>
         )}
@@ -703,6 +561,8 @@ export default function App() {
             onSetRegisterValue={simulator.setRegisterValue}
             onSyncRtcNow={simulator.syncRtcNow}
             onShiftRtcSeconds={simulator.shiftRtcSeconds}
+            onSetRtcTime={simulator.setRtcTime}
+            registerFormats={registerFormats}
           />
         </Suspense>
       )}
@@ -717,6 +577,7 @@ export default function App() {
         warningCount={warningCount}
         isOnline={simulator.isOnline}
         isRunning={simulator.simState.running}
+        isPaused={simulator.isPaused}
         scanCount={simulator.simState.scanCount}
         scanTimeMs={simulator.simState.scanTimeMs}
         storageError={editor.storageError}
@@ -756,6 +617,7 @@ export default function App() {
           <OnlineControlModal
             target={onlineControlTarget}
             simState={simulator.simState}
+            registerFormats={registerFormats}
             onSetInputBit={simulator.setInputBit}
             onSetRelayBit={simulator.setRelayBit}
             onPulseBit={simulator.pulseBit}

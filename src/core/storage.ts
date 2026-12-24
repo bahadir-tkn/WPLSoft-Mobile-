@@ -1,19 +1,22 @@
 import type {
   CellElement,
-  CoilKind,
   CompareOperator,
   ContactKind,
-  FloatMathOperator,
-  FloatUnaryOperator,
-  IncDecOperator,
   LadderProgram,
   LadderRung,
-  MathOperator,
   PlcModelId,
 } from '../types/plc';
-import { validateAddress, validateZrstRange } from './addressing';
+import { validateAddress } from './addressing';
+import {
+  OUTPUT_ELEMENT_KINDS,
+  acceptsStoredOperand,
+  buildOutputElement,
+  getOutputSpec,
+  outputOpcode,
+  type OutputElement,
+} from './instructionSet';
 import { deduplicateRungIds } from './gridFactory';
-import { LADDER_COIL_COLUMN, LADDER_TOTAL_COLUMNS, PLC_MODELS } from './plcModels';
+import { LADDER_COIL_COLUMN, LADDER_TOTAL_COLUMNS } from './plcModels';
 
 export const DRAFT_STORAGE_KEY = 'wplsoft_web_dvp_draft_v1';
 export const DRAFT_RECOVERY_KEY = 'wplsoft_web_dvp_recovery_v1';
@@ -32,30 +35,7 @@ const VALID_COMMENT_KEY_RE = /^[XYMSTCD]\d{1,5}$/;
 
 const VALID_MODELS = new Set<PlcModelId>(['DVP-SX2', 'DVP-14SS2', 'DVP-12SA2']);
 const VALID_CONTACTS = new Set<ContactKind>(['NO', 'NC', 'RISING', 'FALLING']);
-const VALID_COILS = new Set<CoilKind>(['OUT', 'SET', 'RST']);
 const VALID_COMPARES = new Set<CompareOperator>(['=', '>', '<', '>=', '<=', '<>']);
-const VALID_MATHS = new Set<MathOperator>(['ADD', 'SUB', 'MUL', 'DIV']);
-const VALID_FLOAT_MATHS = new Set<FloatMathOperator>(['DADDR', 'DSUBR', 'DMULR', 'DDIVR']);
-const VALID_FLOAT_UNARY = new Set<FloatUnaryOperator>(['DESQR', 'FLT']);
-const VALID_INCDECS = new Set<IncDecOperator>(['INC', 'INCP', 'DEC', 'DECP']);
-const OUTPUT_ELEMENT_KINDS = new Set<CellElement['kind']>([
-  'COIL',
-  'TMR',
-  'CNT',
-  'MOV',
-  'ALT',
-  'ZRST',
-  'CMP',
-  'MATH',
-  'SQR',
-  'FLOAT_MOV',
-  'FLOAT_MATH',
-  'FLOAT_UNARY',
-  'INCDEC',
-  'TRD',
-  'TWR',
-  'TZCP',
-]);
 const LOGIC_ELEMENT_KINDS = new Set<CellElement['kind']>([
   'CONTACT',
   'COMPARE',
@@ -174,8 +154,10 @@ function validateCellElement(
       if (!isNonEmptyString(el.operandA) || !isNonEmptyString(el.operandB)) {
         return { valid: false, error: `${locationTag}: Karşılaştırma operandları eksik.` };
       }
-      const a = validateAddress(el.operandA, 'word_source', model);
-      const b = validateAddress(el.operandB, 'word_source', model);
+      const checkOperand = (raw: string) =>
+        validateAddress(raw, acceptsStoredOperand(raw, 'word_source', model) ? 'any' : 'word_source', model);
+      const a = checkOperand(el.operandA);
+      const b = checkOperand(el.operandB);
       if (!a.valid || !a.parsed) {
         return { valid: false, error: `${locationTag} S1: ${a.error ?? 'Geçersiz adres.'}` };
       }
@@ -194,400 +176,62 @@ function validateCellElement(
       };
     }
 
-    case 'COIL': {
-      if (typeof el.coilType !== 'string' || !VALID_COILS.has(el.coilType as CoilKind)) {
-        return { valid: false, error: `${locationTag}: Geçersiz bobin tipi ("${String(el.coilType)}").` };
-      }
-      if (!isNonEmptyString(el.address)) {
-        return { valid: false, error: `${locationTag}: Bobin adresi eksik.` };
-      }
-      const role = el.coilType === 'RST' ? 'rst_target' : 'bit_coil';
-      const check = validateAddress(el.address, role, model);
-      if (!check.valid || !check.parsed) {
-        return { valid: false, error: `${locationTag}: ${check.error ?? 'Geçersiz bobin adresi.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'COIL',
-          coilType: el.coilType as CoilKind,
-          address: check.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'TMR':
-    case 'CNT': {
-      if (!isNonEmptyString(el.address) || !isNonEmptyString(el.preset)) {
-        return { valid: false, error: `${locationTag}: ${kind} adres veya hedef değeri eksik.` };
-      }
-      const devCheck = validateAddress(el.address, kind === 'TMR' ? 'timer' : 'counter', model);
-      const presetCheck = validateAddress(el.preset, 'preset', model);
-      if (!devCheck.valid || !devCheck.parsed) {
-        return { valid: false, error: `${locationTag}: ${devCheck.error ?? 'Geçersiz aygıt adresi.'}` };
-      }
-      if (!presetCheck.valid || !presetCheck.parsed) {
-        return { valid: false, error: `${locationTag}: ${presetCheck.error ?? 'Geçersiz hedef değer.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind,
-          address: devCheck.parsed.normalized,
-          preset: presetCheck.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'MOV': {
-      if (!isNonEmptyString(el.source) || !isNonEmptyString(el.destination)) {
-        return { valid: false, error: `${locationTag}: MOV kaynak veya hedef adresi eksik.` };
-      }
-      const src = validateAddress(el.source, 'word_source', model);
-      const dst = validateAddress(el.destination, 'word_dest', model);
-      if (!src.valid || !src.parsed) {
-        return { valid: false, error: `${locationTag} MOV Kaynak: ${src.error ?? 'Geçersiz.'}` };
-      }
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} MOV Hedef: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'MOV',
-          source: src.parsed.normalized,
-          destination: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'ALT': {
-      if (!isNonEmptyString(el.target)) {
-        return { valid: false, error: `${locationTag}: ALT hedef adresi eksik.` };
-      }
-      const tgt = validateAddress(el.target, 'bit_coil', model);
-      if (!tgt.valid || !tgt.parsed) {
-        return { valid: false, error: `${locationTag} ALT: ${tgt.error ?? 'Geçersiz.'}` };
-      }
-      if (el.pulsed !== undefined && typeof el.pulsed !== 'boolean') {
-        return { valid: false, error: `${locationTag}: ALT pulsed alanı boolean olmalıdır.` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'ALT',
-          target: tgt.parsed.normalized,
-          pulsed: el.pulsed === true ? true : undefined,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'ZRST': {
-      if (!isNonEmptyString(el.start) || !isNonEmptyString(el.end)) {
-        return { valid: false, error: `${locationTag}: ZRST başlangıç/bitiş adresi eksik.` };
-      }
-      const zRes = validateZrstRange(el.start, el.end, model);
-      if (!zRes.valid || !zRes.startNorm || !zRes.endNorm) {
-        return { valid: false, error: `${locationTag}: ${zRes.error ?? 'Geçersiz ZRST aralığı.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'ZRST',
-          start: zRes.startNorm,
-          end: zRes.endNorm,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'CMP': {
-      if (!isNonEmptyString(el.source1) || !isNonEmptyString(el.source2) || !isNonEmptyString(el.destination)) {
-        return { valid: false, error: `${locationTag}: CMP parametreleri eksik.` };
-      }
-      const s1 = validateAddress(el.source1, 'word_source', model);
-      const s2 = validateAddress(el.source2, 'word_source', model);
-      const dst = validateAddress(el.destination, 'bit_coil', model);
-      if (!s1.valid || !s1.parsed) {
-        return { valid: false, error: `${locationTag} CMP S1: ${s1.error ?? 'Geçersiz.'}` };
-      }
-      if (!s2.valid || !s2.parsed) {
-        return { valid: false, error: `${locationTag} CMP S2: ${s2.error ?? 'Geçersiz.'}` };
-      }
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} CMP Hedef: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'CMP',
-          source1: s1.parsed.normalized,
-          source2: s2.parsed.normalized,
-          destination: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'MATH': {
-      if (typeof el.operator !== 'string' || !VALID_MATHS.has(el.operator as MathOperator)) {
-        return { valid: false, error: `${locationTag}: Geçersiz matematik operatörü.` };
-      }
-      if (!isNonEmptyString(el.source1) || !isNonEmptyString(el.source2) || !isNonEmptyString(el.destination)) {
-        return { valid: false, error: `${locationTag}: ${el.operator} parametreleri eksik.` };
-      }
-      const s1 = validateAddress(el.source1, 'word_source', model);
-      const s2 = validateAddress(el.source2, 'word_source', model);
-      const dst = validateAddress(el.destination, 'word_dest', model);
-      if (!s1.valid || !s1.parsed) {
-        return { valid: false, error: `${locationTag} ${el.operator} S1: ${s1.error ?? 'Geçersiz.'}` };
-      }
-      if (!s2.valid || !s2.parsed) {
-        return { valid: false, error: `${locationTag} ${el.operator} S2: ${s2.error ?? 'Geçersiz.'}` };
-      }
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} ${el.operator} Hedef: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'MATH',
-          operator: el.operator as MathOperator,
-          source1: s1.parsed.normalized,
-          source2: s2.parsed.normalized,
-          destination: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'INCDEC': {
-      if (typeof el.operator !== 'string' || !VALID_INCDECS.has(el.operator as IncDecOperator)) {
-        return { valid: false, error: `${locationTag}: Geçersiz INC/DEC operatörü.` };
-      }
-      if (!isNonEmptyString(el.target)) {
-        return { valid: false, error: `${locationTag}: ${el.operator} hedef adresi eksik.` };
-      }
-      const dst = validateAddress(el.target, 'word_dest', model);
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} ${el.operator}: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'INCDEC',
-          operator: el.operator as IncDecOperator,
-          target: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'TRD': {
-      if (!PLC_MODELS[model].hasRtc) {
-        return {
-          valid: false,
-          error: `${locationTag}: TRD komutu ${PLC_MODELS[model].label} modelinde desteklenmez (dahili RTC gerekir).`,
-        };
-      }
-      if (!isNonEmptyString(el.destination)) {
-        return { valid: false, error: `${locationTag}: TRD hedef registerı eksik.` };
-      }
-      const dst = validateAddress(el.destination, 'word_dest', model);
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} TRD: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'TRD',
-          destination: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'SQR': {
-      if (!isNonEmptyString(el.source) || !isNonEmptyString(el.destination)) {
-        return { valid: false, error: `${locationTag}: SQR kaynak veya hedef adresi eksik.` };
-      }
-      const src = validateAddress(el.source, 'word_source', model);
-      const dst = validateAddress(el.destination, 'word_dest', model);
-      if (!src.valid || !src.parsed) {
-        return { valid: false, error: `${locationTag} SQR S: ${src.error ?? 'Geçersiz.'}` };
-      }
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} SQR D: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'SQR',
-          source: src.parsed.normalized,
-          destination: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'FLOAT_MOV': {
-      if (!isNonEmptyString(el.source) || !isNonEmptyString(el.destination)) {
-        return { valid: false, error: `${locationTag}: DMOVR kaynak veya hedef adresi eksik.` };
-      }
-      const src = validateAddress(el.source, 'float_source', model);
-      const dst = validateAddress(el.destination, 'word_dest', model);
-      if (!src.valid || !src.parsed) {
-        return { valid: false, error: `${locationTag} DMOVR S: ${src.error ?? 'Geçersiz.'}` };
-      }
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} DMOVR D: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'FLOAT_MOV',
-          source: src.parsed.normalized,
-          destination: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'FLOAT_MATH': {
-      if (typeof el.operator !== 'string' || !VALID_FLOAT_MATHS.has(el.operator as FloatMathOperator)) {
-        return { valid: false, error: `${locationTag}: Geçersiz float matematik operatörü.` };
-      }
-      if (!isNonEmptyString(el.source1) || !isNonEmptyString(el.source2) || !isNonEmptyString(el.destination)) {
-        return { valid: false, error: `${locationTag}: ${el.operator} parametreleri eksik.` };
-      }
-      const s1 = validateAddress(el.source1, 'float_source', model);
-      const s2 = validateAddress(el.source2, 'float_source', model);
-      const dst = validateAddress(el.destination, 'word_dest', model);
-      if (!s1.valid || !s1.parsed) {
-        return { valid: false, error: `${locationTag} ${el.operator} S1: ${s1.error ?? 'Geçersiz.'}` };
-      }
-      if (!s2.valid || !s2.parsed) {
-        return { valid: false, error: `${locationTag} ${el.operator} S2: ${s2.error ?? 'Geçersiz.'}` };
-      }
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} ${el.operator} D: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'FLOAT_MATH',
-          operator: el.operator as FloatMathOperator,
-          source1: s1.parsed.normalized,
-          source2: s2.parsed.normalized,
-          destination: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'FLOAT_UNARY': {
-      if (typeof el.operator !== 'string' || !VALID_FLOAT_UNARY.has(el.operator as FloatUnaryOperator)) {
-        return { valid: false, error: `${locationTag}: Geçersiz float tekil operatörü.` };
-      }
-      if (!isNonEmptyString(el.source) || !isNonEmptyString(el.destination)) {
-        return { valid: false, error: `${locationTag}: ${el.operator} parametreleri eksik.` };
-      }
-      const op = el.operator as FloatUnaryOperator;
-      const src = validateAddress(el.source, op === 'FLT' ? 'word_source' : 'float_source', model);
-      const dst = validateAddress(el.destination, 'word_dest', model);
-      if (!src.valid || !src.parsed) {
-        return { valid: false, error: `${locationTag} ${op} S: ${src.error ?? 'Geçersiz.'}` };
-      }
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} ${op} D: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'FLOAT_UNARY',
-          operator: op,
-          source: src.parsed.normalized,
-          destination: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'TWR': {
-      if (!PLC_MODELS[model].hasRtc) {
-        return {
-          valid: false,
-          error: `${locationTag}: TWR komutu ${PLC_MODELS[model].label} modelinde desteklenmez (dahili RTC gerekir).`,
-        };
-      }
-      if (el.pulsed !== undefined && typeof el.pulsed !== 'boolean') {
-        return { valid: false, error: `${locationTag}: TWR pulsed alanı boolean olmalıdır.` };
-      }
-      if (!isNonEmptyString(el.source)) {
-        return { valid: false, error: `${locationTag}: TWR kaynak registerı eksik.` };
-      }
-      const src = validateAddress(el.source, 'word_dest', model);
-      if (!src.valid || !src.parsed) {
-        return { valid: false, error: `${locationTag} TWR: ${src.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'TWR',
-          pulsed: el.pulsed === true ? true : undefined,
-          source: src.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
-    case 'TZCP': {
-      if (
-        !isNonEmptyString(el.start1) ||
-        !isNonEmptyString(el.start2) ||
-        !isNonEmptyString(el.current) ||
-        !isNonEmptyString(el.destination)
-      ) {
-        return { valid: false, error: `${locationTag}: TZCP parametreleri eksik.` };
-      }
-      const s1 = validateAddress(el.start1, 'word_dest', model);
-      const s2 = validateAddress(el.start2, 'word_dest', model);
-      const cur = validateAddress(el.current, 'word_dest', model);
-      const dst = validateAddress(el.destination, 'bit_coil', model);
-      if (!s1.valid || !s1.parsed) {
-        return { valid: false, error: `${locationTag} TZCP S1: ${s1.error ?? 'Geçersiz.'}` };
-      }
-      if (!s2.valid || !s2.parsed) {
-        return { valid: false, error: `${locationTag} TZCP S2: ${s2.error ?? 'Geçersiz.'}` };
-      }
-      if (!cur.valid || !cur.parsed) {
-        return { valid: false, error: `${locationTag} TZCP S: ${cur.error ?? 'Geçersiz.'}` };
-      }
-      if (!dst.valid || !dst.parsed) {
-        return { valid: false, error: `${locationTag} TZCP D: ${dst.error ?? 'Geçersiz.'}` };
-      }
-      return {
-        valid: true,
-        element: {
-          kind: 'TZCP',
-          start1: s1.parsed.normalized,
-          start2: s2.parsed.normalized,
-          current: cur.parsed.normalized,
-          destination: dst.parsed.normalized,
-          comment: optionalComment(el.comment),
-        },
-      };
-    }
-
     default:
-      return {
-        valid: false,
-        error: `${locationTag}: Tanınmayan hücre türü ("${String(kind)}").`,
-      };
+      return validateOutputCell(el, model, locationTag);
+  }
+}
+
+/** Kayıtlı çıkış elemanını komut tablosundaki (instructionSet) tanıma göre doğrular. */
+function validateOutputCell(
+  el: Record<string, unknown>,
+  model: PlcModelId,
+  locationTag: string
+): { valid: true; element: CellElement } | { valid: false; error: string } {
+  const kind = String(el.kind);
+  if (!OUTPUT_ELEMENT_KINDS.has(kind as CellElement['kind'])) {
+    return { valid: false, error: `${locationTag}: Tanınmayan hücre türü ("${kind}").` };
+  }
+  for (const flag of ['pulsed', 'wide'] as const) {
+    if (el[flag] !== undefined && typeof el[flag] !== 'boolean') {
+      return { valid: false, error: `${locationTag}: ${kind} ${flag} alanı boolean olmalıdır.` };
+    }
+  }
+  if (kind === 'CNT' && !isNonEmptyString(el.address)) {
+    return { valid: false, error: `${locationTag}: CNT adresi eksik.` };
+  }
+  const opcode = storedOutputOpcode(el);
+  const spec = opcode === undefined ? undefined : getOutputSpec(opcode);
+  if (!spec || spec.kind !== kind) {
+    return { valid: false, error: `${locationTag}: Geçersiz ${kind} komutu ("${String(opcode)}").` };
+  }
+  const args: string[] = [];
+  for (const operand of spec.operands) {
+    const value = el[operand.field];
+    if (!isNonEmptyString(value)) {
+      return { valid: false, error: `${locationTag}: ${spec.opcode} ${operand.label} parametresi eksik.` };
+    }
+    args.push(value);
+  }
+  const built = buildOutputElement(spec, args, model, true);
+  if (!built.ok) {
+    return { valid: false, error: `${locationTag} ${`${spec.opcode} ${built.label}`.trim()}: ${built.error}` };
+  }
+  const comment = optionalComment(el.comment);
+  return { valid: true, element: comment ? { ...built.element, comment } : built.element };
+}
+
+/** Kayıtlı elemanın alanlarından komut adını bulur (tanınmayan değerler tabloda bulunamaz). */
+function storedOutputOpcode(el: Record<string, unknown>): string | undefined {
+  switch (el.kind) {
+    case 'COIL':
+      return typeof el.coilType === 'string' ? el.coilType : undefined;
+    case 'MATH':
+    case 'INCDEC':
+    case 'FLOAT_MATH':
+    case 'FLOAT_UNARY':
+      return typeof el.operator === 'string' ? el.operator : undefined;
+    default:
+      return outputOpcode(el as unknown as OutputElement);
   }
 }
 

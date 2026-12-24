@@ -2,14 +2,10 @@ import type {
   CellElement,
   CompareOperator,
   ContactKind,
-  FloatMathOperator,
-  FloatUnaryOperator,
-  IncDecOperator,
-  MathOperator,
   PlcModelId,
 } from '../types/plc';
-import { validateAddress, validateZrstRange } from './addressing';
-import { PLC_MODELS } from './plcModels';
+import { splitCommandTokens, validateAddress } from './addressing';
+import { OPCODE_ALIASES, buildOutputElement, formatOutput, getOutputSpec } from './instructionSet';
 
 export interface QuickCommandSuccess {
   valid: true;
@@ -28,10 +24,6 @@ export interface QuickCommandError {
 export type QuickCommandParseResult = QuickCommandSuccess | QuickCommandError;
 
 const COMPARE_OPS: CompareOperator[] = ['>=', '<=', '<>', '=', '>', '<'];
-const MATH_OPS = new Set<MathOperator>(['ADD', 'SUB', 'MUL', 'DIV']);
-const FLOAT_MATH_OPS = new Set<FloatMathOperator>(['DADDR', 'DSUBR', 'DMULR', 'DDIVR']);
-const FLOAT_UNARY_OPS = new Set<FloatUnaryOperator>(['DESQR', 'FLT']);
-const INCDEC_OPS = new Set<IncDecOperator>(['INC', 'INCP', 'DEC', 'DECP']);
 
 function parseContactCommand(
   opcode: string
@@ -103,15 +95,14 @@ export function parseQuickCommand(
   rawInput: string,
   model: PlcModelId
 ): QuickCommandParseResult {
-  const cleaned = rawInput.trim().replace(/,/g, ' ').replace(/\s+/g, ' ');
-  if (!cleaned) {
+  const tokens = splitCommandTokens(rawInput.toUpperCase());
+  if (tokens.length === 0) {
     return {
       valid: false,
       error: 'Komut girin (Örn: LD X0, ANI X1, OUT Y0, TMR T0 K50).',
     };
   }
 
-  const tokens = cleaned.toUpperCase().split(' ');
   const opcode = tokens[0];
   const args = tokens.slice(1);
 
@@ -208,352 +199,26 @@ export function parseQuickCommand(
     };
   }
 
-  // 3. Coils: OUT / SET / RST
-  if (opcode === 'OUT' || opcode === 'SET' || opcode === 'RST') {
-    if (args.length !== 1) {
-      return { valid: false, error: `${opcode} komutu 1 hedef adres gerektirir (Örn: ${opcode} Y0).` };
-    }
-    const role = opcode === 'RST' ? 'rst_target' : 'bit_coil';
-    const addr = validateArg(args[0], role, model);
-    if (!addr.ok) {
-      return { valid: false, error: addr.error };
-    }
-    return {
-      valid: true,
-      element: {
-        kind: 'COIL',
-        coilType: opcode,
-        address: addr.value,
-      },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `${opcode} ${addr.value}`,
-    };
-  }
-
-  // 4. Timer & Counter: TMR T0 K50, CNT C0 D10
-  if (opcode === 'TMR' || opcode === 'CNT') {
-    if (args.length !== 2) {
+  // 3. Çıkış komutları (OUT, TMR, MOV, ADD, TRD ...): tanımlar instructionSet tablosundadır.
+  const spec = getOutputSpec(OPCODE_ALIASES[opcode] ?? opcode);
+  if (spec) {
+    if (args.length !== spec.operands.length) {
       return {
         valid: false,
-        error: `${opcode} komutu aygıt ve hedef değer gerektirir (Örn: ${
-          opcode === 'TMR' ? 'TMR T0 K50' : 'CNT C0 K5'
-        }).`,
+        error: `${spec.opcode} komutu ${spec.operands.length} operand gerektirir (Örn: ${spec.example}).`,
       };
     }
-    const devRes = validateArg(args[0], opcode === 'TMR' ? 'timer' : 'counter', model);
-    if (!devRes.ok) {
-      return { valid: false, error: devRes.error };
-    }
-    const presetRes = validateArg(args[1], 'preset', model);
-    if (!presetRes.ok) {
-      return { valid: false, error: presetRes.error };
+    const built = buildOutputElement(spec, args, model);
+    if (!built.ok) {
+      const label = spec.kind === 'COIL' || !built.label ? '' : `${spec.opcode} ${built.label}: `;
+      return { valid: false, error: `${label}${built.error}` };
     }
     return {
       valid: true,
-      element: {
-        kind: opcode,
-        address: devRes.value,
-        preset: presetRes.value,
-      },
+      element: built.element,
       targetScope: 'output',
       isParallelOr: false,
-      summary: `${opcode} ${devRes.value} ${presetRes.value}`,
-    };
-  }
-
-  // 5. MOV S D
-  if (opcode === 'MOV') {
-    if (args.length !== 2) {
-      return { valid: false, error: 'MOV komutu kaynak ve hedef gerektirir (Örn: MOV K10 D0).' };
-    }
-    const srcRes = validateArg(args[0], 'word_source', model);
-    if (!srcRes.ok) {
-      return { valid: false, error: `MOV kaynak hatalı: ${srcRes.error}` };
-    }
-    const dstRes = validateArg(args[1], 'word_dest', model);
-    if (!dstRes.ok) {
-      return { valid: false, error: `MOV hedef hatalı: ${dstRes.error}` };
-    }
-    return {
-      valid: true,
-      element: {
-        kind: 'MOV',
-        source: srcRes.value,
-        destination: dstRes.value,
-      },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `MOV ${srcRes.value} ${dstRes.value}`,
-    };
-  }
-
-  // 6. ALT D
-  if (opcode === 'ALT' || opcode === 'ALTP') {
-    if (args.length !== 1) {
-      return { valid: false, error: 'ALT komutu 1 hedef bit gerektirir (Örn: ALT M0).' };
-    }
-    const tgtRes = validateArg(args[0], 'bit_coil', model);
-    if (!tgtRes.ok) {
-      return { valid: false, error: tgtRes.error };
-    }
-    return {
-      valid: true,
-      element: { kind: 'ALT', target: tgtRes.value, pulsed: opcode === 'ALTP' || undefined },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `${opcode} ${tgtRes.value}`,
-    };
-  }
-
-  // 7. ZRST S1 S2
-  if (opcode === 'ZRST') {
-    if (args.length !== 2) {
-      return { valid: false, error: 'ZRST komutu başlangıç ve bitiş adresi gerektirir (Örn: ZRST Y0 Y5).' };
-    }
-    const zRes = validateZrstRange(args[0], args[1], model);
-    if (!zRes.valid || !zRes.startNorm || !zRes.endNorm) {
-      return { valid: false, error: zRes.error ?? 'Geçersiz ZRST aralığı.' };
-    }
-    return {
-      valid: true,
-      element: {
-        kind: 'ZRST',
-        start: zRes.startNorm,
-        end: zRes.endNorm,
-      },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `ZRST ${zRes.startNorm} ${zRes.endNorm}`,
-    };
-  }
-
-  // 8. CMP S1 S2 D
-  if (opcode === 'CMP') {
-    if (args.length !== 3) {
-      return { valid: false, error: 'CMP komutu 3 parametre gerektirir (Örn: CMP D0 K50 M0).' };
-    }
-    const s1 = validateArg(args[0], 'word_source', model);
-    if (!s1.ok) return { valid: false, error: `CMP S1 hatalı: ${s1.error}` };
-    const s2 = validateArg(args[1], 'word_source', model);
-    if (!s2.ok) return { valid: false, error: `CMP S2 hatalı: ${s2.error}` };
-    const dst = validateArg(args[2], 'bit_coil', model);
-    if (!dst.ok) return { valid: false, error: `CMP hedef hatalı: ${dst.error}` };
-    return {
-      valid: true,
-      element: {
-        kind: 'CMP',
-        source1: s1.value,
-        source2: s2.value,
-        destination: dst.value,
-      },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `CMP ${s1.value} ${s2.value} ${dst.value}`,
-    };
-  }
-
-  // 9. ADD / SUB / MUL / DIV
-  if (MATH_OPS.has(opcode as MathOperator)) {
-    if (args.length !== 3) {
-      return { valid: false, error: `${opcode} komutu 3 parametre gerektirir (Örn: ${opcode} D0 K10 D1).` };
-    }
-    const s1 = validateArg(args[0], 'word_source', model);
-    if (!s1.ok) return { valid: false, error: `${opcode} S1 hatalı: ${s1.error}` };
-    const s2 = validateArg(args[1], 'word_source', model);
-    if (!s2.ok) return { valid: false, error: `${opcode} S2 hatalı: ${s2.error}` };
-    const dst = validateArg(args[2], 'word_dest', model);
-    if (!dst.ok) return { valid: false, error: `${opcode} hedef hatalı: ${dst.error}` };
-    return {
-      valid: true,
-      element: {
-        kind: 'MATH',
-        operator: opcode as MathOperator,
-        source1: s1.value,
-        source2: s2.value,
-        destination: dst.value,
-      },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `${opcode} ${s1.value} ${s2.value} ${dst.value}`,
-    };
-  }
-
-  // 10. INC / INCP / DEC / DECP
-  if (INCDEC_OPS.has(opcode as IncDecOperator)) {
-    if (args.length !== 1) {
-      return { valid: false, error: `${opcode} komutu 1 register gerektirir (Örn: ${opcode} D1).` };
-    }
-    const dst = validateArg(args[0], 'word_dest', model);
-    if (!dst.ok) return { valid: false, error: `${opcode} hedef hatalı: ${dst.error}` };
-    return {
-      valid: true,
-      element: {
-        kind: 'INCDEC',
-        operator: opcode as IncDecOperator,
-        target: dst.value,
-      },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `${opcode} ${dst.value}`,
-    };
-  }
-
-  // 11. TRD D
-  if (opcode === 'TRD') {
-    if (!PLC_MODELS[model].hasRtc) {
-      return {
-        valid: false,
-        error: `${PLC_MODELS[model].label} modelinde dahili gerçek zaman saati (RTC) olmadığı için TRD komutu desteklenmez (DVP-SX2 seçin).`,
-      };
-    }
-    if (args.length !== 1) {
-      return { valid: false, error: 'TRD komutu 1 başlangıç registerı gerektirir (Örn: TRD D200).' };
-    }
-    const dst = validateArg(args[0], 'word_dest', model);
-    if (!dst.ok) return { valid: false, error: `TRD hedef hatalı: ${dst.error}` };
-    return {
-      valid: true,
-      element: { kind: 'TRD', destination: dst.value },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `TRD ${dst.value}`,
-    };
-  }
-
-  // 12. SQR S D
-  if (opcode === 'SQR') {
-    if (args.length !== 2) {
-      return { valid: false, error: 'SQR komutu kaynak ve hedef gerektirir (Örn: SQR K16 D0).' };
-    }
-    const src = validateArg(args[0], 'word_source', model);
-    if (!src.ok) return { valid: false, error: `SQR S hatalı: ${src.error}` };
-    const dst = validateArg(args[1], 'word_dest', model);
-    if (!dst.ok) return { valid: false, error: `SQR hedef hatalı: ${dst.error}` };
-    return {
-      valid: true,
-      element: { kind: 'SQR', source: src.value, destination: dst.value },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `SQR ${src.value} ${dst.value}`,
-    };
-  }
-
-  // 13. DMOVR S D
-  if (opcode === 'DMOVR') {
-    if (args.length !== 2) {
-      return { valid: false, error: 'DMOVR komutu 2 parametre gerektirir (Örn: DMOVR F10.000 D10).' };
-    }
-    const src = validateArg(args[0], 'float_source', model);
-    if (!src.ok) return { valid: false, error: `DMOVR S hatalı: ${src.error}` };
-    const dst = validateArg(args[1], 'word_dest', model);
-    if (!dst.ok) return { valid: false, error: `DMOVR hedef hatalı: ${dst.error}` };
-    return {
-      valid: true,
-      element: { kind: 'FLOAT_MOV', source: src.value, destination: dst.value },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `DMOVR ${src.value} ${dst.value}`,
-    };
-  }
-
-  // 14. DADDR / DSUBR / DMULR / DDIVR S1 S2 D
-  if (FLOAT_MATH_OPS.has(opcode as FloatMathOperator)) {
-    if (args.length !== 3) {
-      return { valid: false, error: `${opcode} komutu 3 parametre gerektirir (Örn: ${opcode} D10 D20 D30).` };
-    }
-    const s1 = validateArg(args[0], 'float_source', model);
-    if (!s1.ok) return { valid: false, error: `${opcode} S1 hatalı: ${s1.error}` };
-    const s2 = validateArg(args[1], 'float_source', model);
-    if (!s2.ok) return { valid: false, error: `${opcode} S2 hatalı: ${s2.error}` };
-    const dst = validateArg(args[2], 'word_dest', model);
-    if (!dst.ok) return { valid: false, error: `${opcode} hedef hatalı: ${dst.error}` };
-    return {
-      valid: true,
-      element: {
-        kind: 'FLOAT_MATH',
-        operator: opcode as FloatMathOperator,
-        source1: s1.value,
-        source2: s2.value,
-        destination: dst.value,
-      },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `${opcode} ${s1.value} ${s2.value} ${dst.value}`,
-    };
-  }
-
-  // 15. DESQR / FLT S D
-  if (FLOAT_UNARY_OPS.has(opcode as FloatUnaryOperator)) {
-    if (args.length !== 2) {
-      return { valid: false, error: `${opcode} komutu 2 parametre gerektirir (Örn: ${opcode} D30 D40).` };
-    }
-    const op = opcode as FloatUnaryOperator;
-    const src = validateArg(args[0], op === 'FLT' ? 'word_source' : 'float_source', model);
-    if (!src.ok) return { valid: false, error: `${opcode} S hatalı: ${src.error}` };
-    const dst = validateArg(args[1], 'word_dest', model);
-    if (!dst.ok) return { valid: false, error: `${opcode} hedef hatalı: ${dst.error}` };
-    return {
-      valid: true,
-      element: { kind: 'FLOAT_UNARY', operator: op, source: src.value, destination: dst.value },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `${opcode} ${src.value} ${dst.value}`,
-    };
-  }
-
-  // 16. TWR / TWRP S (and TRW / TRWP alias)
-  if (opcode === 'TWR' || opcode === 'TWRP' || opcode === 'TRW' || opcode === 'TRWP') {
-    const canonicalOp = opcode === 'TWRP' || opcode === 'TRWP' ? 'TWRP' : 'TWR';
-    if (!PLC_MODELS[model].hasRtc) {
-      return {
-        valid: false,
-        error: `${PLC_MODELS[model].label} modelinde dahili RTC olmadığı için ${canonicalOp} desteklenmez (DVP-SX2 seçin).`,
-      };
-    }
-    if (args.length !== 1) {
-      return { valid: false, error: `${canonicalOp} komutu 1 başlangıç registerı gerektirir (Örn: ${canonicalOp} D10).` };
-    }
-    const src = validateArg(args[0], 'word_dest', model);
-    if (!src.ok) return { valid: false, error: `${canonicalOp} kaynak hatalı: ${src.error}` };
-    return {
-      valid: true,
-      element: {
-        kind: 'TWR',
-        pulsed: canonicalOp === 'TWRP' || undefined,
-        source: src.value,
-      },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `${canonicalOp} ${src.value}`,
-    };
-  }
-
-  // 17. TZCP S1 S2 S D
-  if (opcode === 'TZCP') {
-    if (args.length !== 4) {
-      return { valid: false, error: 'TZCP komutu 4 parametre gerektirir (Örn: TZCP D0 D10 D20 M0).' };
-    }
-    const s1 = validateArg(args[0], 'word_dest', model);
-    if (!s1.ok) return { valid: false, error: `TZCP S1 hatalı: ${s1.error}` };
-    const s2 = validateArg(args[1], 'word_dest', model);
-    if (!s2.ok) return { valid: false, error: `TZCP S2 hatalı: ${s2.error}` };
-    const cur = validateArg(args[2], 'word_dest', model);
-    if (!cur.ok) return { valid: false, error: `TZCP S hatalı: ${cur.error}` };
-    const dst = validateArg(args[3], 'bit_coil', model);
-    if (!dst.ok) return { valid: false, error: `TZCP hedef hatalı: ${dst.error}` };
-    return {
-      valid: true,
-      element: {
-        kind: 'TZCP',
-        start1: s1.value,
-        start2: s2.value,
-        current: cur.value,
-        destination: dst.value,
-      },
-      targetScope: 'output',
-      isParallelOr: false,
-      summary: `TZCP ${s1.value} ${s2.value} ${cur.value} ${dst.value}`,
+      summary: formatOutput(built.element),
     };
   }
 

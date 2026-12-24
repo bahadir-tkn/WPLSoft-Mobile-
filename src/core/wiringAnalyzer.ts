@@ -1,5 +1,6 @@
 import type { LadderProgram } from '../types/plc';
-import { offsetDeviceAddress } from './addressing';
+import { highSpeedCounterInputs } from './highSpeedCounters';
+import { isOutputElement, outputDevices } from './instructionSet';
 import { PLC_MODELS, SX2_ANALOG_INPUT_CHANNELS } from './plcModels';
 
 export type WireColor = 'red' | 'blue' | 'yellow' | 'green' | 'purple';
@@ -205,23 +206,11 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
         const el = cell.element;
         switch (el.kind) {
           case 'CONTACT':
-          case 'COIL':
             inspectAddress(el.address);
-            break;
-          case 'TMR':
-          case 'CNT':
-            inspectAddress(el.preset);
-            break;
-          case 'MOV':
-            inspectAddress(el.source);
-            inspectAddress(el.destination);
             break;
           case 'COMPARE':
             inspectAddress(el.operandA);
             inspectAddress(el.operandB);
-            break;
-          case 'ALT':
-            inspectAddress(el.target);
             break;
           case 'ZRST': {
             const s1 = parseOctalIoAddress(el.start);
@@ -234,49 +223,11 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
             }
             break;
           }
-          case 'CMP': {
-            inspectAddress(el.source1);
-            inspectAddress(el.source2);
-            inspectAddress(el.destination);
-            const d1 = offsetDeviceAddress(el.destination, 1);
-            const d2 = offsetDeviceAddress(el.destination, 2);
-            if (d1) inspectAddress(d1);
-            if (d2) inspectAddress(d2);
-            break;
-          }
-          case 'MATH':
-          case 'FLOAT_MATH':
-            inspectAddress(el.source1);
-            inspectAddress(el.source2);
-            inspectAddress(el.destination);
-            break;
-          case 'SQR':
-          case 'FLOAT_MOV':
-          case 'FLOAT_UNARY':
-            inspectAddress(el.source);
-            inspectAddress(el.destination);
-            break;
-          case 'INCDEC':
-            inspectAddress(el.target);
-            break;
-          case 'TRD':
-            inspectAddress(el.destination);
-            break;
-          case 'TWR':
-            inspectAddress(el.source);
-            break;
-          case 'TZCP': {
-            inspectAddress(el.start1);
-            inspectAddress(el.start2);
-            inspectAddress(el.current);
-            inspectAddress(el.destination);
-            const d1 = offsetDeviceAddress(el.destination, 1);
-            const d2 = offsetDeviceAddress(el.destination, 2);
-            if (d1) inspectAddress(d1);
-            if (d2) inspectAddress(d2);
-            break;
-          }
           default:
+            if (!isOutputElement(el)) break;
+            for (const { address } of outputDevices(el)) inspectAddress(address);
+            // Yüksek hızlı sayıcılar (C233–C254) X girişlerini doğrudan sayar.
+            if (el.kind === 'CNT') highSpeedCounterInputs(el.address).forEach(inspectAddress);
             break;
         }
       }

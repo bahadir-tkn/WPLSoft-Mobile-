@@ -2,6 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Power, PowerOff, Sliders, X, Zap } from 'lucide-react';
 import type { SimState } from '../../types/plc';
 import { SPECIAL_RELAYS } from '../../core/plcModels';
+import {
+  defaultValueBits,
+  formatFloatValue,
+  readDeviceBit,
+  readDeviceValue,
+} from '../../core/deviceValues';
+import { formatMonitorValue, parseMonitorValue, type MonitorValueBase } from '../../core/monitorValue';
 import { getTimerTimeBaseMs } from '../../core/scanner';
 import { shouldAutoFocusInput } from '../../core/clipboard';
 
@@ -21,37 +28,21 @@ export type OnlineTargetDescriptor =
 interface OnlineControlModalProps {
   target: OnlineTargetDescriptor | null;
   simState: SimState;
+  registerFormats: Map<string, 'dword' | 'float'>;
   onSetInputBit: (address: string, value: boolean) => void;
   onSetRelayBit: (address: string, value: boolean) => void;
   onPulseBit: (address: string) => void;
-  onSetRegisterValue: (address: string, value: number) => void;
+  onSetRegisterValue: (address: string, value: number, bits: 16 | 32) => void;
   onSetTimerValue: (address: string, value: number) => void;
   onSetCounterValue: (address: string, value: number) => void;
   onNotify: (message: string) => void;
   onClose: () => void;
 }
 
-function readLiveBit(address: string, simState: SimState): boolean {
-  const norm = address.trim().toUpperCase();
-  if (norm.startsWith('X')) return Boolean(simState.inputs[norm]);
-  if (norm.startsWith('Y')) return Boolean(simState.outputs[norm]);
-  if (norm.startsWith('M') || norm.startsWith('S')) return Boolean(simState.relays[norm]);
-  if (norm.startsWith('T')) return Boolean(simState.timers[norm]?.done);
-  if (norm.startsWith('C')) return Boolean(simState.counters[norm]?.done);
-  return false;
-}
-
-function readLiveNumericValue(address: string, simState: SimState): number {
-  const norm = address.trim().toUpperCase();
-  if (norm.startsWith('D')) return simState.registers[norm] ?? 0;
-  if (norm.startsWith('T')) return simState.timers[norm]?.currentValue ?? 0;
-  if (norm.startsWith('C')) return simState.counters[norm]?.currentValue ?? 0;
-  return 0;
-}
-
 export const OnlineControlModal: React.FC<OnlineControlModalProps> = ({
   target,
   simState,
+  registerFormats,
   onSetInputBit,
   onSetRelayBit,
   onPulseBit,
@@ -64,14 +55,24 @@ export const OnlineControlModal: React.FC<OnlineControlModalProps> = ({
   const [selectedAddr, setSelectedAddr] = useState<string>('');
   const [valueInput, setValueInput] = useState<string>('0');
   const [error, setError] = useState<string | null>(null);
+  const [bits, setBits] = useState<16 | 32>(16);
+  const [base, setBase] = useState<MonitorValueBase>('K');
+
+  /** Aygıtın canlı değerini seçilen gösterimle giriş kutusuna yazar. */
+  const loadLiveValue = (address: string, nextBits: 16 | 32, nextBase: MonitorValueBase) => {
+    const live = readDeviceValue(simState, address, nextBits === 32 ? 'dword' : 'word');
+    setSelectedAddr(address);
+    setBits(nextBits);
+    setBase(nextBase);
+    setValueInput(formatMonitorValue(live, nextBase, nextBits));
+    setError(null);
+  };
 
   useEffect(() => {
     if (!target) return;
     if (target.mode === 'value' && target.addresses.length > 0) {
       const first = target.addresses[0];
-      setSelectedAddr(first);
-      setValueInput(String(readLiveNumericValue(first, simState)));
-      setError(null);
+      loadLiveValue(first, defaultValueBits(first, registerFormats), 'K');
     }
     // Only reset draft when opening a new target
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -97,7 +98,7 @@ export const OnlineControlModal: React.FC<OnlineControlModalProps> = ({
     const isRelay = addr.startsWith('M') || addr.startsWith('S');
     const isReadOnly =
       (!isInput && !isRelay) || (isRelay && Boolean(SPECIAL_RELAYS[addr]?.readOnly));
-    const currentOn = readLiveBit(addr, simState);
+    const currentOn = readDeviceBit(simState, addr);
 
     const handleSet = (val: boolean) => {
       if (isReadOnly) return;
@@ -211,54 +212,61 @@ export const OnlineControlModal: React.FC<OnlineControlModalProps> = ({
 
   // Value editor mode for D / T / C devices
   const activeAddr = selectedAddr || target.addresses[0];
-  const liveVal = readLiveNumericValue(activeAddr, simState);
+  const liveVal = readDeviceValue(simState, activeAddr, bits === 32 ? 'dword' : 'word');
   const isTimer = activeAddr.startsWith('T');
   const isCounter = activeAddr.startsWith('C');
+  const isFloat = registerFormats.get(activeAddr) === 'float';
   const timerBaseMs = isTimer ? getTimerTimeBaseMs(activeAddr) : null;
-
-  const handleSelectAddress = (addr: string) => {
-    setSelectedAddr(addr);
-    setValueInput(String(readLiveNumericValue(addr, simState)));
-    setError(null);
+  // Zamanlayıcı ve 16 bit sayıcı değerleri negatif olamaz.
+  const minValue = isTimer || (isCounter && bits === 16) ? 0 : -(2 ** (bits - 1));
+  const maxValue = 2 ** (bits - 1) - 1;
+  const parseDraft = () => {
+    const text = valueInput.trim().toUpperCase();
+    // Onaltılık tabanda B bir rakamdır; diğer tabanlarda ikilik ön ekidir.
+    const hasPrefix = /^[KH]/.test(text) || (base !== 'H' && text.startsWith('B'));
+    return parseMonitorValue(hasPrefix ? text : `${base}${text}`, bits);
   };
 
-  const applyNumericValue = (rawVal: number) => {
-    const min = isTimer || isCounter ? 0 : -32768;
-    const max = 32767;
-    if (!Number.isFinite(rawVal) || rawVal < min || rawVal > max) {
-      setError(`Geçerli aralık: ${min} .. ${max}`);
+  const applyNumericValue = (value: number) => {
+    if (value < minValue || value > maxValue) {
+      setError(`Geçerli aralık: ${minValue} .. ${maxValue}`);
       return;
     }
-    const intVal = Math.trunc(rawVal);
-    if (activeAddr.startsWith('D')) {
-      onSetRegisterValue(activeAddr, intVal);
-    } else if (isTimer) {
-      onSetTimerValue(activeAddr, intVal);
-    } else if (isCounter) {
-      onSetCounterValue(activeAddr, intVal);
-    }
-    onNotify(`${activeAddr} aktif değeri ${intVal} olarak değiştirildi.`);
+    if (isTimer) onSetTimerValue(activeAddr, value);
+    else if (isCounter) onSetCounterValue(activeAddr, value);
+    else onSetRegisterValue(activeAddr, value, bits);
+    onNotify(`${activeAddr} aktif değeri ${value} olarak değiştirildi.`);
     onClose();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const parsed = Number.parseInt(valueInput.trim(), 10);
-    if (Number.isNaN(parsed)) {
-      setError('Lütfen geçerli bir tam sayı girin.');
-      return;
-    }
-    applyNumericValue(parsed);
+    const parsed = parseDraft();
+    if (parsed.ok) applyNumericValue(parsed.value);
+    else setError(parsed.error);
   };
 
-  const bumpDraft = (delta: number) => {
-    const parsed = Number.parseInt(valueInput.trim(), 10);
-    const base = Number.isNaN(parsed) ? liveVal : parsed;
-    const min = isTimer || isCounter ? 0 : -32768;
-    const next = Math.max(min, Math.min(32767, base + delta));
-    setValueInput(String(next));
+  const editDraft = (change: (value: number) => number) => {
+    const parsed = parseDraft();
+    const next = Math.max(minValue, Math.min(maxValue, change(parsed.ok ? parsed.value : liveVal)));
+    setValueInput(formatMonitorValue(next, base, bits));
     setError(null);
   };
+
+  const changeBase = (nextBase: MonitorValueBase) => {
+    const parsed = parseDraft();
+    setValueInput(formatMonitorValue(parsed.ok ? parsed.value : liveVal, nextBase, bits));
+    setBase(nextBase);
+    setError(null);
+  };
+
+  const canChooseBits = activeAddr.startsWith('D');
+  const segmentClass = (active: boolean) =>
+    `h-7 px-2.5 rounded border font-mono text-xs font-bold cursor-pointer disabled:cursor-default disabled:opacity-60 ${
+      active
+        ? 'border-[#0B4EA2] bg-[#0B4EA2] text-white'
+        : 'border-[#CBD2DC] bg-white text-[#334155] hover:bg-[#F1F5F9]'
+    }`;
 
   return (
     <div
@@ -299,7 +307,7 @@ export const OnlineControlModal: React.FC<OnlineControlModalProps> = ({
                 <button
                   key={addr}
                   type="button"
-                  onClick={() => handleSelectAddress(addr)}
+                  onClick={() => loadLiveValue(addr, defaultValueBits(addr, registerFormats), base)}
                   className={`h-7 px-2.5 rounded border font-mono text-xs font-bold cursor-pointer ${
                     addr === activeAddr
                       ? 'border-[#0B4EA2] bg-[#0B4EA2] text-white'
@@ -324,22 +332,71 @@ export const OnlineControlModal: React.FC<OnlineControlModalProps> = ({
                 <div className="text-[11px] text-[#475569]">{target.comment}</div>
               )}
             </div>
-            <div className="font-mono font-bold text-[#007A33] tabular-nums">
-              Şu an: {liveVal}
+            <div className="font-mono font-bold text-[#007A33] tabular-nums text-right">
+              <div data-testid="online-value-live">Şu an: {liveVal}</div>
+              {isFloat && (
+                <div className="text-[11px]">
+                  Float: {formatFloatValue(readDeviceValue(simState, activeAddr, 'float'))}
+                </div>
+              )}
             </div>
           </div>
 
           <div className="space-y-1.5">
-            <label
-              htmlFor="online-value-input"
-              className="block text-xs font-semibold text-[#334155]"
-            >
-              Yeni Değer (16-bit)
-            </label>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <label
+                htmlFor="online-value-input"
+                className="block text-xs font-semibold text-[#334155]"
+              >
+                Yeni Değer
+              </label>
+              <div className="flex items-center gap-2">
+                <div role="group" aria-label="Değer genişliği" className="flex gap-1">
+                  {([16, 32] as const).map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      data-testid={`online-value-bits-${option}`}
+                      aria-pressed={bits === option}
+                      disabled={!canChooseBits && bits !== option}
+                      onClick={() => loadLiveValue(activeAddr, option, base)}
+                      className={segmentClass(bits === option)}
+                    >
+                      {option} bit
+                    </button>
+                  ))}
+                </div>
+                <div role="group" aria-label="Sayı tabanı" className="flex gap-1">
+                  {(
+                    [
+                      ['K', 'Ondalık'],
+                      ['H', 'Onaltılık'],
+                      ['B', 'İkilik'],
+                    ] as const
+                  ).map(([option, label]) => (
+                    <button
+                      key={option}
+                      type="button"
+                      data-testid={`online-value-base-${option}`}
+                      aria-pressed={base === option}
+                      title={label}
+                      aria-label={label}
+                      onClick={() => changeBase(option)}
+                      className={segmentClass(base === option)}
+                    >
+                      {option}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
             <input
               id="online-value-input"
-              type="number"
-              inputMode="numeric"
+              type="text"
+              inputMode={base === 'H' ? 'text' : 'numeric'}
+              autoCapitalize="characters"
+              autoComplete="off"
+              spellCheck={false}
               enterKeyHint="done"
               data-testid="online-value-input"
               value={valueInput}
@@ -353,15 +410,25 @@ export const OnlineControlModal: React.FC<OnlineControlModalProps> = ({
             {error && <p className="text-[11px] text-[#B91C1C] font-medium">{error}</p>}
           </div>
 
-          <div className="grid grid-cols-5 gap-1.5">
-            {[-10, -1, 0, 1, 10].map((step) => (
+          <div className="grid grid-cols-6 gap-1.5">
+            {(
+              [
+                ['-10', (v: number) => v - 10],
+                ['-1', (v: number) => v - 1],
+                ['0', () => 0],
+                ['+1', (v: number) => v + 1],
+                ['+10', (v: number) => v + 10],
+                ['±', (v: number) => -v],
+              ] as const
+            ).map(([label, change]) => (
               <button
-                key={step}
+                key={label}
                 type="button"
-                onClick={() => (step === 0 ? setValueInput('0') : bumpDraft(step))}
+                aria-label={label === '±' ? 'İşareti değiştir' : undefined}
+                onClick={() => editDraft(change)}
                 className="h-8 rounded border border-[#CBD2DC] bg-[#F8FAFC] hover:bg-[#EDF2F8] font-mono text-xs font-semibold text-[#334155] cursor-pointer"
               >
-                {step === 0 ? '0' : step > 0 ? `+${step}` : step}
+                {label}
               </button>
             ))}
           </div>

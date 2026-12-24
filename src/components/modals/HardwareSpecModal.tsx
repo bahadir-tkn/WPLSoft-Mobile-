@@ -14,9 +14,10 @@ const ROLE_OPTIONS: { value: AddressRole; label: string }[] = [
   { value: 'bit_contact', label: 'Kontak (LD/AND/OR)' },
   { value: 'bit_coil', label: 'Bobin (OUT/SET/RST)' },
   { value: 'timer', label: 'Zamanlayıcı (TMR)' },
-  { value: 'counter', label: 'Sayıcı (CNT)' },
+  { value: 'counter16', label: 'Sayıcı (CNT)' },
+  { value: 'counter32', label: '32 Bit Sayıcı (DCNT)' },
   { value: 'word_source', label: 'Veri Kaynağı (MOV / CMP)' },
-  { value: 'word_dest', label: 'Veri Hedefi (MOV)' },
+  { value: 'word_dest_tc', label: 'Veri Hedefi (MOV)' },
 ];
 
 export const HardwareSpecModal: React.FC<HardwareSpecModalProps> = ({

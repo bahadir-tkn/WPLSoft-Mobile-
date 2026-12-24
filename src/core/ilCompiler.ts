@@ -1,4 +1,5 @@
 import type {
+  AddressRole,
   CompileDiagnostic,
   CompileResult,
   CompareOperator,
@@ -10,7 +11,16 @@ import type {
 } from '../types/plc';
 import { validateAddress, validateZrstRange } from './addressing';
 import { buildRungAst, getStepHeader, type LogicAstNode, type OutputAstElement } from './ast';
-import { LADDER_COIL_COLUMN, PLC_MODELS } from './plcModels';
+import {
+  buildOutputElement,
+  getOutputSpec,
+  isOutputElement,
+  outputOpcode,
+  outputOperands,
+  outputSpecOf,
+  unsupportedByModel,
+} from './instructionSet';
+import { LADDER_COIL_COLUMN } from './plcModels';
 
 type EmitMode = 'LD' | 'AND' | 'OR';
 
@@ -59,72 +69,12 @@ function isSimpleLeaf(node: LogicAstNode): boolean {
   return node.kind === 'CONTACT' || node.kind === 'COMPARE';
 }
 
+/** Kontak komutlarının adım sayısı; çıkış komutları komut tablosundan (instructionSet) okunur. */
 function instructionStepCost(opcode: IlOpcode): number {
-  // Adım sayıları Delta DVP programlama kılavuzundaki komut tablosuna göredir.
-  if (opcode === 'TMR' || opcode === 'CNT') {
-    return 4;
-  }
-  // WPLSoft 2.52 (DVP-SX2) RST komutunu her hedefte (Y/M/S/T/C/D) 3 adım olarak kaydeder.
-  if (opcode === 'RST') {
-    return 3;
-  }
-  if (
-    opcode === 'LDP' ||
-    opcode === 'LDF' ||
-    opcode === 'ANDP' ||
-    opcode === 'ANDF' ||
-    opcode === 'ORP' ||
-    opcode === 'ORF'
-  ) {
-    return 3;
-  }
-  if (
-    opcode === 'ALT' ||
-    opcode === 'ALTP' ||
-    opcode === 'INC' ||
-    opcode === 'INCP' ||
-    opcode === 'DEC' ||
-    opcode === 'DECP' ||
-    opcode === 'TRD' ||
-    opcode === 'TWR' ||
-    opcode === 'TWRP'
-  ) {
-    return 3;
-  }
-  if (opcode === 'MOV' || opcode === 'ZRST' || opcode === 'SQR' || opcode === 'FLT') return 5;
-  if (
-    opcode === 'CMP' ||
-    opcode === 'ADD' ||
-    opcode === 'SUB' ||
-    opcode === 'MUL' ||
-    opcode === 'DIV'
-  ) {
-    return 7;
-  }
-  if (opcode === 'DMOVR' || opcode === 'DESQR' || opcode === 'TZCP') {
-    return 9;
-  }
-  if (
-    opcode === 'DADDR' ||
-    opcode === 'DSUBR' ||
-    opcode === 'DMULR' ||
-    opcode === 'DDIVR'
-  ) {
-    return 13;
-  }
-  if (
-    opcode.startsWith('LD=') ||
-    opcode.startsWith('LD>') ||
-    opcode.startsWith('LD<') ||
-    opcode.startsWith('AND=') ||
-    opcode.startsWith('AND>') ||
-    opcode.startsWith('AND<') ||
-    opcode.startsWith('OR=') ||
-    opcode.startsWith('OR>') ||
-    opcode.startsWith('OR<')
-  ) {
-    return 5;
-  }
+  const outputSpec = getOutputSpec(opcode);
+  if (outputSpec) return outputSpec.steps;
+  if (/^(LD|AND|OR)[=<>]/.test(opcode)) return 5;
+  if (/^(LD|AND|OR)[PF]$/.test(opcode)) return 3;
   return 1;
 }
 
@@ -226,120 +176,7 @@ function emitOutput(
   rungIndex: number,
   out: Omit<IlInstruction, 'stepAddress'>[]
 ): void {
-  switch (element.kind) {
-    case 'COIL':
-      out.push({
-        opcode: element.coilType,
-        operands: [element.address],
-        rungIndex,
-      });
-      return;
-    case 'TMR':
-      out.push({
-        opcode: 'TMR',
-        operands: [element.address, element.preset],
-        rungIndex,
-      });
-      return;
-    case 'CNT':
-      out.push({
-        opcode: 'CNT',
-        operands: [element.address, element.preset],
-        rungIndex,
-      });
-      return;
-    case 'MOV':
-      out.push({
-        opcode: 'MOV',
-        operands: [element.source, element.destination],
-        rungIndex,
-      });
-      return;
-    case 'ALT':
-      out.push({
-        opcode: element.pulsed ? 'ALTP' : 'ALT',
-        operands: [element.target],
-        rungIndex,
-      });
-      return;
-    case 'ZRST':
-      out.push({
-        opcode: 'ZRST',
-        operands: [element.start, element.end],
-        rungIndex,
-      });
-      return;
-    case 'CMP':
-      out.push({
-        opcode: 'CMP',
-        operands: [element.source1, element.source2, element.destination],
-        rungIndex,
-      });
-      return;
-    case 'MATH':
-      out.push({
-        opcode: element.operator,
-        operands: [element.source1, element.source2, element.destination],
-        rungIndex,
-      });
-      return;
-    case 'INCDEC':
-      out.push({
-        opcode: element.operator,
-        operands: [element.target],
-        rungIndex,
-      });
-      return;
-    case 'TRD':
-      out.push({
-        opcode: 'TRD',
-        operands: [element.destination],
-        rungIndex,
-      });
-      return;
-    case 'SQR':
-      out.push({
-        opcode: 'SQR',
-        operands: [element.source, element.destination],
-        rungIndex,
-      });
-      return;
-    case 'FLOAT_MOV':
-      out.push({
-        opcode: 'DMOVR',
-        operands: [element.source, element.destination],
-        rungIndex,
-      });
-      return;
-    case 'FLOAT_MATH':
-      out.push({
-        opcode: element.operator,
-        operands: [element.source1, element.source2, element.destination],
-        rungIndex,
-      });
-      return;
-    case 'FLOAT_UNARY':
-      out.push({
-        opcode: element.operator,
-        operands: [element.source, element.destination],
-        rungIndex,
-      });
-      return;
-    case 'TWR':
-      out.push({
-        opcode: element.pulsed ? 'TWRP' : 'TWR',
-        operands: [element.source],
-        rungIndex,
-      });
-      return;
-    case 'TZCP':
-      out.push({
-        opcode: 'TZCP',
-        operands: [element.start1, element.start2, element.current, element.destination],
-        rungIndex,
-      });
-      return;
-  }
+  out.push({ opcode: outputOpcode(element), operands: outputOperands(element), rungIndex });
 }
 
 function flattenAndFactors(node: LogicAstNode): LogicAstNode[] {
@@ -446,462 +283,58 @@ function validateProgramCells(
   program: LadderProgram,
   diagnostics: CompileDiagnostic[]
 ): void {
-  const modelSpec = PLC_MODELS[program.model];
+  const { model } = program;
   program.rungs.forEach((rung, rungIndex) => {
     if (rung.isEnd) return;
     const rungTag = `Ağ ${String(rungIndex).padStart(3, '0')}`;
     rung.rows.forEach((row, rowIndex) => {
       row.forEach((cell, colIndex) => {
         const el = cell.element;
+        const report = (message: string, address: string, code: CompileDiagnostic['code'] = 'INVALID_ADDRESS') =>
+          diagnostics.push({
+            severity: 'error',
+            code,
+            message: `${rungTag}${message}`,
+            rungIndex,
+            rowIndex,
+            colIndex,
+            address,
+          });
+        const check = (raw: string, role: AddressRole, label: string) => {
+          const res = validateAddress(raw, role, model);
+          if (!res.valid) report(`${label}: ${res.error}`, raw);
+        };
+
         if (el.kind === 'CONTACT') {
-          const res = validateAddress(el.address, 'bit_contact', program.model);
-          if (!res.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag}: ${res.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.address,
-            });
-          }
+          check(el.address, 'bit_contact', '');
         } else if (el.kind === 'COMPARE') {
-          const resA = validateAddress(el.operandA, 'word_source', program.model);
-          const resB = validateAddress(el.operandB, 'word_source', program.model);
-          if (!resA.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} Karşılaştırma S1: ${resA.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.operandA,
-            });
+          check(el.operandA, 'word_source', ' Karşılaştırma S1');
+          check(el.operandB, 'word_source', ' Karşılaştırma S2');
+        } else if (isOutputElement(el)) {
+          const spec = outputSpecOf(el);
+          const operands = outputOperands(el);
+          const modelError = unsupportedByModel(spec.opcode, model);
+          if (modelError) {
+            report(` ${modelError}`, operands[spec.primary], 'SYNTAX_ERROR');
+            // Diğer operand hataları da gösterilsin
+            spec.operands.forEach((o, i) => check(operands[i], o.role, ` ${spec.opcode} ${o.label}`));
+            return;
           }
-          if (!resB.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} Karşılaştırma S2: ${resB.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.operandB,
-            });
+          if (spec.kind === 'ZRST') {
+            const range = validateZrstRange(operands[0], operands[1], model);
+            if (!range.valid) report(`: ${range.error}`, operands.join('-'));
+            return;
           }
-        } else if (el.kind === 'COIL') {
-          const role = el.coilType === 'RST' ? 'rst_target' : 'bit_coil';
-          const res = validateAddress(el.address, role, program.model);
-          if (!res.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} Bobin: ${res.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.address,
-            });
-          }
-        } else if (el.kind === 'TMR') {
-          const tRes = validateAddress(el.address, 'timer', program.model);
-          const pRes = validateAddress(el.preset, 'preset', program.model);
-          if (!tRes.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} TMR: ${tRes.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.address,
-            });
-          }
-          if (!pRes.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} TMR Süre: ${pRes.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.preset,
-            });
-          }
-        } else if (el.kind === 'CNT') {
-          const cRes = validateAddress(el.address, 'counter', program.model);
-          const pRes = validateAddress(el.preset, 'preset', program.model);
-          if (!cRes.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} CNT: ${cRes.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.address,
-            });
-          }
-          if (!pRes.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} CNT Hedef: ${pRes.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.preset,
-            });
-          }
-        } else if (el.kind === 'MOV') {
-          const sRes = validateAddress(el.source, 'word_source', program.model);
-          const dRes = validateAddress(el.destination, 'word_dest', program.model);
-          if (!sRes.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} MOV Kaynak: ${sRes.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source,
-            });
-          }
-          if (!dRes.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} MOV Hedef: ${dRes.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
-          }
-        } else if (el.kind === 'ALT') {
-          const tRes = validateAddress(el.target, 'bit_coil', program.model);
-          if (!tRes.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ALT Hedef: ${tRes.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.target,
-            });
-          }
-        } else if (el.kind === 'ZRST') {
-          const zRes = validateZrstRange(el.start, el.end, program.model);
-          if (!zRes.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag}: ${zRes.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: `${el.start}-${el.end}`,
-            });
-          }
-        } else if (el.kind === 'CMP') {
-          const s1 = validateAddress(el.source1, 'word_source', program.model);
-          const s2 = validateAddress(el.source2, 'word_source', program.model);
-          const dst = validateAddress(el.destination, 'bit_coil', program.model);
-          if (!s1.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} CMP S1: ${s1.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source1,
-            });
-          }
-          if (!s2.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} CMP S2: ${s2.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source2,
-            });
-          }
-          if (!dst.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} CMP Hedef (D): ${dst.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
-          }
-        } else if (el.kind === 'MATH') {
-          const s1 = validateAddress(el.source1, 'word_source', program.model);
-          const s2 = validateAddress(el.source2, 'word_source', program.model);
-          const dst = validateAddress(el.destination, 'word_dest', program.model);
-          if (!s1.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.operator} S1: ${s1.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source1,
-            });
-          }
-          if (!s2.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.operator} S2: ${s2.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source2,
-            });
-          }
-          if (!dst.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.operator} Hedef: ${dst.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
-          }
-        } else if (el.kind === 'INCDEC') {
-          const dst = validateAddress(el.target, 'word_dest', program.model);
-          if (!dst.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.operator} Hedef: ${dst.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.target,
-            });
-          }
-        } else if (el.kind === 'TRD') {
-          if (!modelSpec.hasRtc) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'SYNTAX_ERROR',
-              message: `${rungTag} TRD: ${modelSpec.label} modelinde dahili gerçek zaman saati (RTC) yoktur. TRD yalnızca DVP-SX2 modelinde desteklenir.`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
-          }
-          const dst = validateAddress(el.destination, 'word_dest', program.model);
-          if (!dst.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} TRD Hedef: ${dst.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
-          }
-        } else if (el.kind === 'SQR') {
-          const src = validateAddress(el.source, 'word_source', program.model);
-          const dst = validateAddress(el.destination, 'word_dest', program.model);
-          if (!src.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} SQR Kaynak: ${src.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source,
-            });
-          }
-          if (!dst.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} SQR Hedef: ${dst.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
-          }
-        } else if (el.kind === 'FLOAT_MOV') {
-          const src = validateAddress(el.source, 'float_source', program.model);
-          const dst = validateAddress(el.destination, 'word_dest', program.model);
-          if (!src.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} DMOVR Kaynak: ${src.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source,
-            });
-          }
-          if (!dst.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} DMOVR Hedef: ${dst.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
-          }
-        } else if (el.kind === 'FLOAT_MATH') {
-          const s1 = validateAddress(el.source1, 'float_source', program.model);
-          const s2 = validateAddress(el.source2, 'float_source', program.model);
-          const dst = validateAddress(el.destination, 'word_dest', program.model);
-          if (!s1.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.operator} S1: ${s1.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source1,
-            });
-          }
-          if (!s2.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.operator} S2: ${s2.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source2,
-            });
-          }
-          if (!dst.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.operator} Hedef: ${dst.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
-          }
-        } else if (el.kind === 'FLOAT_UNARY') {
-          const srcRole = el.operator === 'FLT' ? 'word_source' : 'float_source';
-          const src = validateAddress(el.source, srcRole, program.model);
-          const dst = validateAddress(el.destination, 'word_dest', program.model);
-          if (!src.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.operator} Kaynak: ${src.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source,
-            });
-          }
-          if (!dst.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.operator} Hedef: ${dst.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
-          }
-        } else if (el.kind === 'TWR') {
-          if (!modelSpec.hasRtc) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'SYNTAX_ERROR',
-              message: `${rungTag} ${el.pulsed ? 'TWRP' : 'TWR'}: ${modelSpec.label} modelinde dahili gerçek zaman saati (RTC) yoktur. TWR yalnızca DVP-SX2 modelinde desteklenir.`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source,
-            });
-          }
-          const src = validateAddress(el.source, 'word_dest', program.model);
-          if (!src.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} ${el.pulsed ? 'TWRP' : 'TWR'} Kaynak: ${src.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.source,
-            });
-          }
-        } else if (el.kind === 'TZCP') {
-          const s1 = validateAddress(el.start1, 'word_dest', program.model);
-          const s2 = validateAddress(el.start2, 'word_dest', program.model);
-          const cur = validateAddress(el.current, 'word_dest', program.model);
-          const dst = validateAddress(el.destination, 'bit_coil', program.model);
-          if (!s1.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} TZCP S1: ${s1.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.start1,
-            });
-          }
-          if (!s2.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} TZCP S2: ${s2.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.start2,
-            });
-          }
-          if (!cur.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} TZCP S (Saat): ${cur.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.current,
-            });
-          }
-          if (!dst.valid) {
-            diagnostics.push({
-              severity: 'error',
-              code: 'INVALID_ADDRESS',
-              message: `${rungTag} TZCP Hedef (D): ${dst.error}`,
-              rungIndex,
-              rowIndex,
-              colIndex,
-              address: el.destination,
-            });
+          // Aynı hücredeki bütün hatalı operandlar ayrı ayrı bildirilir.
+          let ok = true;
+          spec.operands.forEach((o, i) => {
+            const before = diagnostics.length;
+            check(operands[i], o.role, ` ${spec.opcode} ${o.label}`.trimEnd());
+            if (diagnostics.length !== before) ok = false;
+          });
+          if (ok) {
+            const res = buildOutputElement(spec, operands, model);
+            if (!res.ok) report(` ${spec.opcode}: ${res.error}`, operands[Math.max(0, res.operandIndex)]);
           }
         }
       });

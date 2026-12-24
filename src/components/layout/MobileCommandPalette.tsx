@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Clock, Grid2X2, Search, X } from 'lucide-react';
 import type { CellElement, FunctionToolId, PlcModelId } from '../../types/plc';
-import { PLC_MODELS } from '../../core/plcModels';
+import { isOutputElement, outputOpcode, unsupportedByModel } from '../../core/instructionSet';
 import type { RecentCommandEntry } from '../../hooks/useLadderEditor';
 
 type CommandCategoryId =
@@ -23,7 +23,6 @@ interface MobileCommandItem {
   hint: string;
   element?: CellElement;
   toolId?: FunctionToolId;
-  requiresRtc?: boolean;
 }
 
 const CATEGORIES: { id: CommandCategoryId; label: string }[] = [
@@ -217,6 +216,14 @@ const COMMAND_ITEMS: MobileCommandItem[] = [
     element: { kind: 'CNT', address: 'C0', preset: 'D10' },
   },
   {
+    id: 'm-dcnt',
+    category: 'counters',
+    opcode: 'DCNT',
+    label: '32-Bit Sayıcı',
+    hint: 'DCNT C200 K5 (SX2)',
+    element: { kind: 'CNT', address: 'C200', preset: 'K5' },
+  },
+  {
     id: 'm-rst-cnt',
     category: 'counters',
     opcode: 'RST C',
@@ -299,7 +306,6 @@ const COMMAND_ITEMS: MobileCommandItem[] = [
     label: 'RTC Saat Oku',
     hint: 'TRD D20 (SX2)',
     element: { kind: 'TRD', destination: 'D20' },
-    requiresRtc: true,
   },
   {
     id: 'm-twr',
@@ -308,7 +314,6 @@ const COMMAND_ITEMS: MobileCommandItem[] = [
     label: 'RTC Saat Yaz',
     hint: 'TWR D20 (SX2)',
     element: { kind: 'TWR', source: 'D20', pulsed: false },
-    requiresRtc: true,
   },
   {
     id: 'm-tzcp',
@@ -361,12 +366,100 @@ const COMMAND_ITEMS: MobileCommandItem[] = [
     element: { kind: 'SQR', source: 'D0', destination: 'D2' },
   },
   {
+    id: 'm-dadd',
+    category: 'math',
+    opcode: 'DADD',
+    label: '32-Bit Toplama',
+    hint: 'DADD D0 D2 D10',
+    element: { kind: 'MATH', operator: 'DADD', source1: 'D0', source2: 'D2', destination: 'D10' },
+  },
+  {
+    id: 'm-dsub',
+    category: 'math',
+    opcode: 'DSUB',
+    label: '32-Bit Çıkarma',
+    hint: 'DSUB D0 D2 D10',
+    element: { kind: 'MATH', operator: 'DSUB', source1: 'D0', source2: 'D2', destination: 'D10' },
+  },
+  {
+    id: 'm-dmul',
+    category: 'math',
+    opcode: 'DMUL',
+    label: '32-Bit Çarpma',
+    hint: 'DMUL D0 D2 D10',
+    element: { kind: 'MATH', operator: 'DMUL', source1: 'D0', source2: 'D2', destination: 'D10' },
+  },
+  {
+    id: 'm-ddiv',
+    category: 'math',
+    opcode: 'DDIV',
+    label: '32-Bit Bölme',
+    hint: 'DDIV D0 D2 D10',
+    element: { kind: 'MATH', operator: 'DDIV', source1: 'D0', source2: 'D2', destination: 'D10' },
+  },
+  {
+    id: 'm-dincp',
+    category: 'math',
+    opcode: 'DINCP',
+    label: '32-Bit 1 Artır',
+    hint: 'DINCP D0',
+    element: { kind: 'INCDEC', operator: 'DINCP', target: 'D0' },
+  },
+  {
+    id: 'm-ddecp',
+    category: 'math',
+    opcode: 'DDECP',
+    label: '32-Bit 1 Azalt',
+    hint: 'DDECP D0',
+    element: { kind: 'INCDEC', operator: 'DDECP', target: 'D0' },
+  },
+  {
+    id: 'm-dsqr',
+    category: 'math',
+    opcode: 'DSQR',
+    label: '32-Bit Karekök',
+    hint: 'DSQR D0 D2',
+    element: { kind: 'SQR', source: 'D0', destination: 'D2', wide: true },
+  },
+  {
+    id: 'm-flt',
+    category: 'math',
+    opcode: 'FLT',
+    label: 'Tam Sayı → Float',
+    hint: 'FLT D0 D10',
+    element: { kind: 'FLOAT_UNARY', operator: 'FLT', source: 'D0', destination: 'D10' },
+  },
+  {
+    id: 'm-daddr',
+    category: 'math',
+    opcode: 'DADDR',
+    label: 'Float Toplama',
+    hint: 'DADDR D10 D20 D30',
+    element: { kind: 'FLOAT_MATH', operator: 'DADDR', source1: 'D10', source2: 'D20', destination: 'D30' },
+  },
+  {
+    id: 'm-dsubr',
+    category: 'math',
+    opcode: 'DSUBR',
+    label: 'Float Çıkarma',
+    hint: 'DSUBR D10 D20 D30',
+    element: { kind: 'FLOAT_MATH', operator: 'DSUBR', source1: 'D10', source2: 'D20', destination: 'D30' },
+  },
+  {
     id: 'm-dmulr',
     category: 'math',
     opcode: 'DMULR',
     label: 'Float Çarpma (32b)',
     hint: 'DMULR D10 D20 D30',
     element: { kind: 'FLOAT_MATH', operator: 'DMULR', source1: 'D10', source2: 'D20', destination: 'D30' },
+  },
+  {
+    id: 'm-ddivr',
+    category: 'math',
+    opcode: 'DDIVR',
+    label: 'Float Bölme',
+    hint: 'DDIVR D10 D20 D30',
+    element: { kind: 'FLOAT_MATH', operator: 'DDIVR', source1: 'D10', source2: 'D20', destination: 'D30' },
   },
   {
     id: 'm-desqr',
@@ -477,7 +570,6 @@ export const MobileCommandPalette: React.FC<MobileCommandPaletteProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
-  const modelSpec = PLC_MODELS[model];
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLocaleLowerCase('tr-TR');
@@ -494,8 +586,13 @@ export const MobileCommandPalette: React.FC<MobileCommandPaletteProps> = ({
 
   if (!visible) return null;
 
+  const isUnsupported = ({ element }: MobileCommandItem): boolean =>
+    element !== undefined &&
+    isOutputElement(element) &&
+    unsupportedByModel(outputOpcode(element), model) !== null;
+
   const handlePickItem = (item: MobileCommandItem) => {
-    if (item.requiresRtc && !modelSpec.hasRtc) return;
+    if (isUnsupported(item)) return;
     if (item.toolId) {
       onSelectTool(item.toolId);
     } else if (item.element) {
@@ -729,7 +826,7 @@ export const MobileCommandPalette: React.FC<MobileCommandPaletteProps> = ({
           ) : (
             <div className="grid grid-cols-2 gap-1.5">
               {filteredItems.map((item) => {
-                const disabled = Boolean(item.requiresRtc && !modelSpec.hasRtc);
+                const disabled = isUnsupported(item);
                 return (
                   <button
                     key={item.id}

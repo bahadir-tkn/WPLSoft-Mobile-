@@ -20,8 +20,12 @@ import {
   SPECIAL_RELAYS,
   SX2_ANALOG_INPUT_CHANNELS,
   SX2_RTC_REGISTERS,
+  getAnalogInputMode,
 } from '../../core/plcModels';
-import { collectReferencedDevices, getTimerTimeBaseMs } from '../../core/scanner';
+import { isWideCounter } from '../../core/addressing';
+import { formatFloatValue, readDeviceValue } from '../../core/deviceValues';
+import { parseMonitorValue } from '../../core/monitorValue';
+import { collectReferencedDevices, getTimerTimeBaseMs, isAccumulativeTimer } from '../../core/scanner';
 
 type MonitorTab = 'io' | 'rtc' | 'registers' | 'sx2';
 
@@ -38,8 +42,11 @@ interface DeviceMonitorProps {
   onSetInputMode: (address: string, mode: InputSwitchMode) => void;
   onToggleRelayBit: (address: string) => void;
   onSetRegisterValue: (address: string, value: number) => void;
+  registerFormats: Map<string, 'dword' | 'float'>;
   onSyncRtcNow: () => void;
   onShiftRtcSeconds: (deltaSeconds: number) => void;
+  /** Değer verilmezse RTC fabrika başlangıcına (01.01.2000 00:00) döner */
+  onSetRtcTime: (epochMs?: number) => void;
 }
 
 const DEFAULT_RELAYS = ['M0', 'M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7'];
@@ -72,13 +79,16 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
   onSetInputMode,
   onToggleRelayBit,
   onSetRegisterValue,
+  registerFormats,
   onSyncRtcNow,
   onShiftRtcSeconds,
+  onSetRtcTime,
 }) => {
   const [activeTab, setActiveTab] = useState<MonitorTab>('io');
   const [showExpansionInputs, setShowExpansionInputs] = useState(false);
   const [showExpansionOutputs, setShowExpansionOutputs] = useState(false);
   const [registerDrafts, setRegisterDrafts] = useState<Record<string, string>>({});
+  const [rtcDraft, setRtcDraft] = useState('');
 
   // Track currently pressed momentary inputs so window pointerup/blur safely releases them on mobile
   const activeMomentaryRef = useRef<Set<string>>(new Set());
@@ -104,25 +114,6 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
 
   const referenced = useMemo(() => collectReferencedDevices(program), [program]);
 
-  // Programda kullanılan genişleme modülü adresleri (ör. kitaptaki X20–X27 / Y20–Y27) her zaman görünür.
-  const referencedIo = useMemo(() => {
-    const xs = new Set<string>();
-    const ys = new Set<string>();
-    for (const rung of program.rungs) {
-      for (const row of rung.rows) {
-        for (const cell of row) {
-          for (const value of Object.values(cell.element)) {
-            if (typeof value !== 'string') continue;
-            const v = value.trim().toUpperCase();
-            if (/^X[0-7]+$/.test(v)) xs.add(v);
-            else if (/^Y[0-7]+$/.test(v)) ys.add(v);
-          }
-        }
-      }
-    }
-    return { xs: Array.from(xs), ys: Array.from(ys) };
-  }, [program]);
-
   const octalSort = (a: string, b: string) =>
     Number.parseInt(a.slice(1), 8) - Number.parseInt(b.slice(1), 8);
 
@@ -130,11 +121,12 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
     () =>
       Array.from(
         new Set([
+          // Programda kullanılan genişleme adresleri (ör. kitaptaki X20–X27 / Y20–Y27) her zaman görünür.
           ...(showExpansionInputs ? ALL_OCTAL_INPUTS : modelSpec.onboardInputs),
-          ...referencedIo.xs,
+          ...referenced.inputs,
         ])
       ).sort(octalSort),
-    [modelSpec.onboardInputs, showExpansionInputs, referencedIo.xs]
+    [modelSpec.onboardInputs, showExpansionInputs, referenced.inputs]
   );
 
   const visibleOutputs = useMemo(
@@ -142,10 +134,10 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
       Array.from(
         new Set([
           ...(showExpansionOutputs ? ALL_OCTAL_OUTPUTS : modelSpec.onboardOutputs),
-          ...referencedIo.ys,
+          ...referenced.outputs,
         ])
       ).sort(octalSort),
-    [modelSpec.onboardOutputs, showExpansionOutputs, referencedIo.ys]
+    [modelSpec.onboardOutputs, showExpansionOutputs, referenced.outputs]
   );
 
   // Yardımcı röleler ve programda kullanılan adım röleleri (S)
@@ -180,16 +172,18 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
   const handleRegisterCommit = (addr: string) => {
     const raw = registerDrafts[addr];
     if (raw === undefined || raw.trim() === '') return;
-    const parsed = Number.parseInt(raw, 10);
-    if (!Number.isNaN(parsed)) {
-      onSetRegisterValue(addr, parsed);
-    }
+    const parsed = parseMonitorValue(raw, 16);
+    if (parsed.ok) onSetRegisterValue(addr, parsed.value);
     setRegisterDrafts((prev) => {
       const next = { ...prev };
       delete next[addr];
       return next;
     });
   };
+
+  // Yıl aralığı PLC ile aynıdır: 2000–2099
+  const rtcDraftMs = new Date(rtcDraft).getTime();
+  const rtcDraftValid = /^20\d\d-/.test(rtcDraft) && Number.isFinite(rtcDraftMs);
 
   const supportsSx2Hardware = modelSpec.analogInputCount > 0 || modelSpec.hasRtc;
   const isRightDock = dockMode === 'right';
@@ -695,7 +689,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                 </div>
               </div>
 
-              {/* Timers (T0–T199: 100ms, T200–T245: 10ms, T246–T249: 1ms) */}
+              {/* Timers (T0–T199: 100ms, T127: 1ms, T200–T245: 10ms, T246–T249: 1ms, T250–T255: 100ms) */}
               <div className="bg-white border border-[#CBD2DC] rounded p-2.5 space-y-2">
                 <h2 className="text-xs font-bold text-[#0F172A]">
                   Zamanlayıcılar (TMR · 100ms / 10ms / 1ms)
@@ -711,7 +705,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                       baseMs === 1 ? 3 : baseMs === 10 ? 2 : 1
                     );
                     const pct =
-                      preset > 0 ? Math.min(100, Math.round((cur / preset) * 100)) : 0;
+                      preset > 0 ? Math.max(0, Math.min(100, Math.round((cur / preset) * 100))) : 0;
 
                     return (
                       <div
@@ -729,7 +723,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                           <span className="font-bold text-[#0F172A]">
                             {addr}{' '}
                             <span className="text-[10px] font-normal text-[#64748B]">
-                              {baseMs}ms
+                              {baseMs}ms{isAccumulativeTimer(addr) ? ' · toplamalı' : ''}
                             </span>
                           </span>
                           <span className="font-semibold text-[#0B4EA2]">
@@ -761,10 +755,10 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                 </div>
               </div>
 
-              {/* Counters (C0–C127) */}
+              {/* Counters (C0–C199: 16 bit CNT, C200–C254: 32 bit DCNT) */}
               <div className="bg-white border border-[#CBD2DC] rounded p-2.5 space-y-2">
                 <h2 className="text-xs font-bold text-[#0F172A]">
-                  Sayıcılar (CNT · Yükselen Kenar)
+                  Sayıcılar (CNT · DCNT)
                 </h2>
                 <div className="space-y-1.5">
                   {counterList.map((addr) => {
@@ -773,7 +767,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                     const preset = rt?.presetValue ?? 0;
                     const done = Boolean(rt?.done);
                     const pct =
-                      preset > 0 ? Math.min(100, Math.round((cur / preset) * 100)) : 0;
+                      preset > 0 ? Math.max(0, Math.min(100, Math.round((cur / preset) * 100))) : 0;
 
                     return (
                       <div
@@ -786,7 +780,12 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between font-mono text-xs">
-                          <span className="font-bold text-[#0F172A]">{addr}</span>
+                          <span className="font-bold text-[#0F172A]">
+                            {addr}
+                            {isWideCounter(addr) && (
+                              <span className="ml-1 text-[10px] font-normal text-[#64748B]">32 bit</span>
+                            )}
+                          </span>
                           <span className="font-semibold text-[#0B4EA2]">
                             {cur} / {preset}
                           </span>
@@ -825,7 +824,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                   </h2>
                 </div>
                 <span className="text-[11px] text-[#64748B] hidden sm:inline">
-                  Değer yazıp Enter veya Yaz ile uygulayın
+                  Değer (150, H1F, B101) yazıp Enter veya Yaz ile uygulayın
                 </span>
               </div>
 
@@ -839,6 +838,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                 {registerList.map((addr) => {
                   const val = simState.registers[addr] ?? 0;
                   const draft = registerDrafts[addr];
+                  const format = registerFormats.get(addr);
                   return (
                     <div
                       key={addr}
@@ -851,16 +851,29 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                           {val}
                         </span>
                       </div>
+                      {format && (
+                        <div
+                          data-testid={`register-wide-${addr}`}
+                          className="font-mono text-[11px] text-[#475569] flex items-center justify-between"
+                        >
+                          <span>{format === 'float' ? 'Float' : '32 bit'}</span>
+                          <span className="font-bold text-[#007A33]">
+                            {format === 'float'
+                              ? formatFloatValue(readDeviceValue(simState, addr, 'float'))
+                              : readDeviceValue(simState, addr, 'dword')}
+                          </span>
+                        </div>
+                      )}
                       {program.deviceComments[addr] && (
                         <div className="text-[10px] text-[#475569] truncate">{program.deviceComments[addr]}</div>
                       )}
                       <div className="flex items-center gap-1">
                         <input
-                          type="number"
-                          inputMode="numeric"
+                          type="text"
+                          autoCapitalize="characters"
+                          autoComplete="off"
+                          spellCheck={false}
                           enterKeyHint="done"
-                          min={-32768}
-                          max={32767}
                           aria-label={`${addr} yeni değeri`}
                           value={draft ?? String(val)}
                           onChange={(e) =>
@@ -925,7 +938,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                     </h2>
                   </div>
                   <span className="font-mono text-[10px] text-[#64748B]">
-                    0–2000 (0–10V)
+                    ±2000 = ±10 V · mod: D1115
                   </span>
                 </div>
 
@@ -936,14 +949,16 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                       : 'grid grid-cols-1 sm:grid-cols-2 gap-2'
                   }
                 >
-                  {SX2_ANALOG_INPUT_CHANNELS.map((ch) => {
+                  {SX2_ANALOG_INPUT_CHANNELS.map((ch, channelIndex) => {
+                    const mode = getAnalogInputMode(simState.registers, channelIndex);
                     const rawVal = Math.max(
-                      ch.min,
-                      Math.min(ch.max, simState.registers[ch.register] ?? 0)
+                      mode.min,
+                      Math.min(mode.max, simState.registers[ch.register] ?? 0)
                     );
-                    const voltage = ((rawVal / ch.max) * 10).toFixed(2);
-                    // LM35 (10mV/°C) on DVP-SX2 12-bit 0–10V ADC (5mV/birim) -> T(°C) = D1110 / 2
-                    const tempC = (rawVal / 2).toFixed(1);
+                    // LM35 (10 mV/°C) ±10 V girişte 5 mV/birim verir: T(°C) = D1110 / 2
+                    const reading =
+                      `${mode.toPhysical(rawVal).toFixed(2)} ${mode.unit}` +
+                      (mode.id === 'voltage' ? ` · ${(rawVal / 2).toFixed(1)}°C (LM35)` : '');
                     return (
                       <div
                         key={ch.register}
@@ -962,11 +977,17 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                             {rawVal}
                           </span>
                         </div>
+                        <div
+                          data-testid={`analog-mode-${ch.register}`}
+                          className="text-[10px] text-[#64748B]"
+                        >
+                          {mode.label}
+                        </div>
 
                         <input
                           type="range"
-                          min={ch.min}
-                          max={ch.max}
+                          min={mode.min}
+                          max={mode.max}
                           step={1}
                           value={rawVal}
                           data-testid={`analog-slider-${ch.register}`}
@@ -979,10 +1000,10 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
 
                         <div className="flex items-center justify-between gap-1 flex-wrap">
                           <span className="font-mono text-[10px] text-[#475569]">
-                            {voltage}V · {tempC}°C (LM35)
+                            {reading}
                           </span>
                           <div className="flex items-center gap-1">
-                            {[0, 50, 500, 1000, 2000].map((preset) => (
+                            {(mode.id === 'voltage' ? [0, 50, 500, 1000, 2000] : [0, 500, 1000, 2000]).map((preset) => (
                               <button
                                 key={preset}
                                 type="button"
@@ -1045,6 +1066,39 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                   </div>
                 </div>
 
+                {/* WPLSoft "RTC Ayarla": elle tarih/saat ve sıfırlama */}
+                <div className="flex items-center gap-1">
+                  <input
+                    type="datetime-local"
+                    step={1}
+                    min="2000-01-01T00:00:00"
+                    max="2099-12-31T23:59:59"
+                    data-testid="rtc-custom-input"
+                    aria-label="RTC tarih ve saati"
+                    value={rtcDraft}
+                    onChange={(e) => setRtcDraft(e.target.value)}
+                    className="h-7 min-w-0 flex-1 rounded border border-[#B8C2D1] bg-white px-1.5 font-mono text-[11px] text-[#0F172A] focus:outline-none focus:ring-1 focus:ring-[#0B4EA2]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="rtc-custom-apply-btn"
+                    disabled={!rtcDraftValid}
+                    onClick={() => onSetRtcTime(rtcDraftMs)}
+                    className="h-7 px-2 rounded border border-[#0B4EA2] bg-[#EEF4FC] hover:bg-[#DCE9FA] text-[10px] font-semibold text-[#0B4EA2] shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-default"
+                  >
+                    Ayarla
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="rtc-reset-btn"
+                    title="RTC'yi 01.01.2000 00:00:00 değerine döndür"
+                    onClick={() => onSetRtcTime()}
+                    className="h-7 px-2 rounded border border-[#CBD2DC] bg-white hover:bg-[#FEF2F2] text-[10px] font-semibold text-[#334155] shrink-0 cursor-pointer"
+                  >
+                    Sıfırla
+                  </button>
+                </div>
+
                 {/* Formatted Live Clock Readout */}
                 <div
                   data-testid="rtc-formatted-clock"
@@ -1053,7 +1107,7 @@ export const DeviceMonitor: React.FC<DeviceMonitorProps> = ({
                   <span className="text-xs text-[#334155]">
                     {String(simState.registers['D1316'] ?? 1).padStart(2, '0')}.
                     {String(simState.registers['D1317'] ?? 1).padStart(2, '0')}.20
-                    {String(simState.registers['D1319'] ?? 0).padStart(2, '0')}
+                    {String((simState.registers['D1319'] ?? 0) % 100).padStart(2, '0')}
                   </span>
                   <span className="text-sm font-bold text-[#0B4EA2]">
                     {String(simState.registers['D1315'] ?? 0).padStart(2, '0')}:

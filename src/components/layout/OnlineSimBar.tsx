@@ -13,6 +13,8 @@ export type ZoomDensity = 'compact' | 'normal' | 'large';
 
 interface OnlineSimBarProps {
   running: boolean;
+  /** Tek Adım ile duraklatıldı: değerler korunur, RUN kaldığı yerden sürer */
+  paused: boolean;
   scanCount: number;
   scanTimeMs: number;
   speedMultiplier: SimSpeedMultiplier;
@@ -33,6 +35,7 @@ const SPEED_OPTIONS: SimSpeedMultiplier[] = [1, 2, 10];
 
 export const OnlineSimBar: React.FC<OnlineSimBarProps> = ({
   running,
+  paused,
   scanCount,
   scanTimeMs,
   speedMultiplier,
@@ -86,12 +89,13 @@ export const OnlineSimBar: React.FC<OnlineSimBarProps> = ({
           <button
             type="button"
             onClick={onStop}
-            aria-pressed={!running}
+            aria-pressed={!running && !paused}
+            title="STOP: çıkışlar kapanır, kalıcı olmayan bellek silinir"
             data-testid="sim-stop-btn"
             className={`${
               compactHeight ? 'h-6 px-2' : 'h-7 px-2.5'
             } rounded-[3px] text-xs font-bold flex items-center gap-1 transition-colors whitespace-nowrap cursor-pointer ${
-              !running
+              !running && !paused
                 ? 'bg-[#DC2626] text-white shadow-xs'
                 : 'text-[#B91C1C] hover:bg-white/70'
             }`}
@@ -105,8 +109,13 @@ export const OnlineSimBar: React.FC<OnlineSimBarProps> = ({
           type="button"
           onClick={onSingleStep}
           data-testid="sim-step-btn"
-          title="Tek tarama döngüsü (1 Scan) ilerlet"
-          className={`${btnHeight} px-2 sm:px-2.5 rounded border border-[#B8C2D1] bg-white hover:bg-[#EDF4FC] hover:border-[#0B4EA2] text-xs font-semibold text-[#0B4EA2] flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
+          aria-pressed={paused}
+          title="Taramayı duraklatır ve tek tarama (1 Scan) ilerletir; değerler korunur, RUN kaldığı yerden sürer"
+          className={`${btnHeight} px-2 sm:px-2.5 rounded border text-xs font-semibold ${
+            paused
+              ? 'border-[#0B4EA2] bg-[#0B4EA2] text-white'
+              : 'border-[#B8C2D1] bg-white hover:bg-[#EDF4FC] hover:border-[#0B4EA2] text-[#0B4EA2]'
+          } flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer`}
         >
           <StepForward className="w-3.5 h-3.5" aria-hidden="true" />
           <span className="hidden sm:inline">Tek Adım</span>

@@ -1,5 +1,6 @@
 import React from 'react';
 import type { CursorPosition, LadderCellData } from '../../types/plc';
+import { formatOutput, isOutputElement, outputOpcode, outputOperands } from '../../core/instructionSet';
 
 interface LadderCellProps {
   cell: LadderCellData;
@@ -65,6 +66,7 @@ const LadderCellComponent: React.FC<LadderCellProps> = ({
   const branchUpColor = isOnline && branchUpEnergized ? '#00C853' : '#1E293B';
 
   const describeElement = (): string => {
+    if (isOutputElement(element)) return formatOutput(element);
     switch (element.kind) {
       case 'EMPTY':
         return 'Boş';
@@ -74,38 +76,6 @@ const LadderCellComponent: React.FC<LadderCellProps> = ({
         return `${element.contactType} ${element.address}`;
       case 'COMPARE':
         return `${element.operandA} ${element.operator} ${element.operandB}`;
-      case 'COIL':
-        return `${element.coilType} ${element.address}`;
-      case 'TMR':
-        return `TMR ${element.address} ${element.preset}`;
-      case 'CNT':
-        return `CNT ${element.address} ${element.preset}`;
-      case 'MOV':
-        return `MOV ${element.source} ${element.destination}`;
-      case 'ALT':
-        return `${element.pulsed ? 'ALTP' : 'ALT'} ${element.target}`;
-      case 'ZRST':
-        return `ZRST ${element.start} ${element.end}`;
-      case 'CMP':
-        return `CMP ${element.source1} ${element.source2} ${element.destination}`;
-      case 'MATH':
-        return `${element.operator} ${element.source1} ${element.source2} ${element.destination}`;
-      case 'SQR':
-        return `SQR ${element.source} ${element.destination}`;
-      case 'FLOAT_MOV':
-        return `DMOVR ${element.source} ${element.destination}`;
-      case 'FLOAT_MATH':
-        return `${element.operator} ${element.source1} ${element.source2} ${element.destination}`;
-      case 'FLOAT_UNARY':
-        return `${element.operator} ${element.source} ${element.destination}`;
-      case 'INCDEC':
-        return `${element.operator} ${element.target}`;
-      case 'TRD':
-        return `TRD ${element.destination}`;
-      case 'TWR':
-        return `${element.pulsed ? 'TWRP' : 'TWR'} ${element.source}`;
-      case 'TZCP':
-        return `TZCP ${element.start1} ${element.start2} ${element.current} ${element.destination}`;
       case 'EDGE':
         return element.edge === 'NP' ? 'NP (sonuç yükselen kenar)' : 'PN (sonuç düşen kenar)';
       case 'STL':
@@ -443,46 +413,20 @@ const LadderCellComponent: React.FC<LadderCellProps> = ({
 
       case 'TMR':
       case 'CNT':
-        return renderFunctionBox(element.kind, `${element.address} ${element.preset}`);
+        return renderFunctionBox(outputOpcode(element), `${element.address} ${element.preset}`);
 
       case 'MOV':
       case 'SQR':
       case 'FLOAT_MOV':
       case 'FLOAT_UNARY': {
-        const opcode =
-          element.kind === 'MOV'
-            ? 'MOV'
-            : element.kind === 'SQR'
-              ? 'SQR'
-              : element.kind === 'FLOAT_MOV'
-                ? 'DMOVR'
-                : element.operator;
-        return renderFunctionBox(opcode, `${element.source} → ${element.destination}`);
+        return renderFunctionBox(outputOpcode(element), `${element.source} → ${element.destination}`);
       }
 
       case 'ALT':
       case 'INCDEC':
       case 'TRD':
       case 'TWR': {
-        const opcode =
-          element.kind === 'ALT'
-            ? element.pulsed
-              ? 'ALTP'
-              : 'ALT'
-            : element.kind === 'TRD'
-              ? 'TRD'
-              : element.kind === 'TWR'
-                ? element.pulsed
-                  ? 'TWRP'
-                  : 'TWR'
-                : element.operator;
-        const targetText =
-          element.kind === 'TRD'
-            ? element.destination
-            : element.kind === 'TWR'
-              ? element.source
-              : element.target;
-        return renderFunctionBox(opcode, targetText);
+        return renderFunctionBox(outputOpcode(element), outputOperands(element)[0]);
       }
 
       case 'ZRST':
@@ -492,17 +436,11 @@ const LadderCellComponent: React.FC<LadderCellProps> = ({
       case 'MATH':
       case 'FLOAT_MATH':
       case 'TZCP': {
-        const opcode =
-          element.kind === 'CMP'
-            ? 'CMP'
-            : element.kind === 'TZCP'
-              ? 'TZCP'
-              : element.operator;
         const innerText =
           element.kind === 'TZCP'
             ? `${element.start1} ${element.start2} ${element.current}→${element.destination}`
             : `${element.source1} ${element.source2} ${element.destination}`;
-        return renderFunctionBox(opcode, innerText, {
+        return renderFunctionBox(outputOpcode(element), innerText, {
           compactFontSize:
             element.kind === 'TZCP'
               ? isCompact

@@ -9,9 +9,26 @@ export type AddressRole =
   | 'rst_target'
   | 'timer'
   | 'counter'
+  /** CNT: 16 bit sayıcı (C0–C199) */
+  | 'counter16'
+  /** DCNT: 32 bit sayıcı (C200–C254) */
+  | 'counter32'
   | 'preset'
+  /** DCNT hedefi: 32 bit K sabiti veya D çifti */
+  | 'preset32'
   | 'word_source'
+  /** Yalnızca D registerı */
   | 'word_dest'
+  /** D registerı ya da T / C (C0–C199) şimdiki değeri */
+  | 'word_dest_tc'
+  /** 32 bit kaynak: K, D çifti veya C200–C254 */
+  | 'dword_source'
+  /** 32 bit hedef: D çifti veya C200–C254 */
+  | 'dword_dest'
+  /** 32 bit hedef: yalnızca D çifti */
+  | 'dword_reg'
+  /** 64 bit hedef: ardışık 4 D registerı (DMUL, DDIV) */
+  | 'qword_reg'
   | 'float_source';
 
 export type CompareOperator = '=' | '>' | '<' | '>=' | '<=' | '<>';
@@ -20,13 +37,13 @@ export type ContactKind = 'NO' | 'NC' | 'RISING' | 'FALLING';
 
 export type CoilKind = 'OUT' | 'SET' | 'RST';
 
-export type MathOperator = 'ADD' | 'SUB' | 'MUL' | 'DIV';
+export type MathOperator = 'ADD' | 'SUB' | 'MUL' | 'DIV' | 'DADD' | 'DSUB' | 'DMUL' | 'DDIV';
 
 export type FloatMathOperator = 'DADDR' | 'DSUBR' | 'DMULR' | 'DDIVR';
 
 export type FloatUnaryOperator = 'DESQR' | 'FLT';
 
-export type IncDecOperator = 'INC' | 'INCP' | 'DEC' | 'DECP';
+export type IncDecOperator = 'INC' | 'INCP' | 'DEC' | 'DECP' | 'DINC' | 'DINCP' | 'DDEC' | 'DDECP';
 
 export type SimSpeedMultiplier = 1 | 2 | 10;
 
@@ -147,6 +164,8 @@ export type CellElement =
     }
   | {
       kind: 'SQR';
+      /** DSQR: 32 bit karekök */
+      wide?: boolean;
       source: string;
       destination: string;
       comment?: string;
@@ -274,6 +293,7 @@ export type IlOpcode =
   | 'RST'
   | 'TMR'
   | 'CNT'
+  | 'DCNT'
   | 'MOV'
   | 'ALT'
   | 'ALTP'
@@ -283,7 +303,12 @@ export type IlOpcode =
   | 'SUB'
   | 'MUL'
   | 'DIV'
+  | 'DADD'
+  | 'DSUB'
+  | 'DMUL'
+  | 'DDIV'
   | 'SQR'
+  | 'DSQR'
   | 'DMOVR'
   | 'DADDR'
   | 'DSUBR'
@@ -295,6 +320,10 @@ export type IlOpcode =
   | 'INCP'
   | 'DEC'
   | 'DECP'
+  | 'DINC'
+  | 'DINCP'
+  | 'DDEC'
+  | 'DDECP'
   | 'TRD'
   | 'TWR'
   | 'TWRP'
@@ -365,12 +394,12 @@ export interface SimState {
   elapsedSimMs: number;
   /** Simulated RTC timestamp (ms since Unix epoch) synced to D1313–D1319 */
   rtcEpochMs: number;
+  /** TWR ile yazılan hafta gününün takvimdeki günden farkı (0–6 gün) */
+  rtcWeekdayShift: number;
   inputs: Record<string, boolean>;
   outputs: Record<string, boolean>;
   relays: Record<string, boolean>;
-  /** Previous scan bit states used by LDP/LDF/ANDP/ANDF/ORP/ORF rising/falling edge detection */
-  previousBitStates: Record<string, boolean>;
-  /** Per-cell previous rung input power for rising-edge output instructions (ALT, INCP, DECP) */
+  /** Komutlara ait kenar bellekleri (LDP/ANDP…, NP/PN, ALTP/INCP…, STL adımları, hızlı sayıcı girişleri) */
   instructionEdgeStates: Record<string, boolean>;
   timers: Record<string, TimerRuntime>;
   counters: Record<string, CounterRuntime>;

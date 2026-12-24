@@ -16,11 +16,13 @@ import type {
   SimState,
 } from '../../types/plc';
 import { LADDER_COIL_COLUMN } from '../../core/plcModels';
-import { offsetDeviceAddress } from '../../core/addressing';
+import { isWideCounter, offsetDeviceAddress } from '../../core/addressing';
+import { formatFloatValue, readDeviceBit, readDeviceValue } from '../../core/deviceValues';
+import { isOutputElement, primaryOutputAddress } from '../../core/instructionSet';
+import { extractPrimaryAddress } from '../../core/ladderOperations';
 import {
   branchWireKey,
   cellKey,
-  decodeFloat32Registers,
   leftWireKey,
 } from '../../core/scanner';
 import type { ZoomDensity } from '../layout/OnlineSimBar';
@@ -50,174 +52,74 @@ function getElementComment(
   el: CellElement,
   deviceComments: Record<string, string>
 ): string | undefined {
-  switch (el.kind) {
-    case 'CONTACT':
-    case 'COIL':
-    case 'TMR':
-    case 'CNT':
-      return deviceComments[el.address] ?? el.comment;
-    case 'MOV':
-    case 'CMP':
-    case 'MATH':
-    case 'SQR':
-    case 'FLOAT_MOV':
-    case 'FLOAT_MATH':
-    case 'FLOAT_UNARY':
-    case 'TRD':
-    case 'TZCP':
-      return deviceComments[el.destination] ?? el.comment;
-    case 'TWR':
-      return deviceComments[el.source] ?? el.comment;
-    case 'ALT':
-    case 'INCDEC':
-      return deviceComments[el.target] ?? el.comment;
-    case 'ZRST':
-      return deviceComments[el.start] ?? el.comment;
-    case 'COMPARE':
-      return deviceComments[el.operandA] ?? el.comment;
-    default:
-      return undefined;
-  }
+  const primary = extractPrimaryAddress(el);
+  if (primary === null || el.kind === 'STL') return undefined;
+  return deviceComments[primary] ?? ('comment' in el ? el.comment : undefined);
 }
 
-function parsePresetDisplay(preset: string, simState: SimState): number {
-  const norm = preset.trim().toUpperCase();
-  if (norm.startsWith('K')) {
-    const n = Number.parseInt(norm.slice(1), 10);
-    return Number.isNaN(n) ? 0 : Math.max(0, n);
-  }
-  if (norm.startsWith('D')) {
-    return Math.max(0, simState.registers[norm] ?? 0);
-  }
-  return 0;
-}
-
+/** Çevrimiçi izlemede hücrenin altında görünen canlı değer (WPLSoft izleme modu gibi). */
 function getLiveValueBadge(
   el: CellElement,
   simState: SimState | null
 ): string | undefined {
   if (!simState) return undefined;
+
+  if (el.kind === 'COMPARE') {
+    const operand = el.operandA.trim().toUpperCase();
+    return operand[0] === 'K' ? undefined : `${operand}=${readDeviceValue(simState, operand)}`;
+  }
+  if (!isOutputElement(el)) return undefined;
+
+  const primary = primaryOutputAddress(el);
+  const clock = (base: string) =>
+    [4, 5, 6]
+      .map((k) => String(readDeviceValue(simState, offsetDeviceAddress(base, k) ?? base)).padStart(2, '0'))
+      .join(':');
+
   switch (el.kind) {
-    case 'TMR': {
-      const addr = el.address.trim().toUpperCase();
-      const rt = simState.timers[addr];
-      const cur = rt?.currentValue ?? 0;
-      const preset = rt?.presetValue ?? parsePresetDisplay(el.preset, simState);
-      return `${cur}/${preset}`;
-    }
+    case 'TMR':
     case 'CNT': {
-      const addr = el.address.trim().toUpperCase();
-      const rt = simState.counters[addr];
-      const cur = rt?.currentValue ?? 0;
-      const preset = rt?.presetValue ?? parsePresetDisplay(el.preset, simState);
-      return `${cur}/${preset}`;
+      const rt = el.kind === 'TMR' ? simState.timers[primary] : simState.counters[primary];
+      const format = isWideCounter(primary) ? 'dword' : 'word';
+      const preset = rt?.presetValue ?? readDeviceValue(simState, el.preset.trim().toUpperCase(), format);
+      return `${rt?.currentValue ?? 0}/${preset}`;
     }
-    case 'MOV': {
-      const dest = el.destination.trim().toUpperCase();
-      const val = simState.registers[dest] ?? 0;
-      return `${dest}=${val}`;
-    }
-    case 'ALT': {
-      const target = el.target.trim().toUpperCase();
-      const isOn = target.startsWith('Y')
-        ? Boolean(simState.outputs[target])
-        : Boolean(simState.relays[target]);
-      return `${target}=${isOn ? 'ON' : 'OFF'}`;
-    }
-    case 'CMP': {
-      const d0 = el.destination.trim().toUpperCase();
-      const d1 = offsetDeviceAddress(d0, 1);
-      const d2 = offsetDeviceAddress(d0, 2);
-      const readBit = (a: string | null) => {
-        if (!a) return false;
-        return a.startsWith('Y') ? Boolean(simState.outputs[a]) : Boolean(simState.relays[a]);
-      };
-      if (readBit(d0)) return `${d0}(>)=ON`;
-      if (readBit(d1)) return `${d1}(=)=ON`;
-      if (readBit(d2)) return `${d2}(<)=ON`;
-      return `${d0}..OFF`;
+    case 'ALT':
+      return `${primary}=${readDeviceBit(simState, primary) ? 'ON' : 'OFF'}`;
+    case 'CMP':
+    case 'TZCP': {
+      const symbols = el.kind === 'CMP' ? ['>', '=', '<'] : ['<', '=', '>'];
+      const active = [0, 1, 2]
+        .map((k) => offsetDeviceAddress(primary, k))
+        .findIndex((address) => address !== null && readDeviceBit(simState, address));
+      return active < 0
+        ? `${primary}..OFF`
+        : `${offsetDeviceAddress(primary, active)}(${symbols[active]})=ON`;
     }
     case 'MATH': {
-      const dest = el.destination.trim().toUpperCase();
-      const val = simState.registers[dest] ?? 0;
-      if (el.operator === 'DIV') {
-        const remAddr = offsetDeviceAddress(dest, 1);
-        const rem = remAddr ? (simState.registers[remAddr] ?? 0) : 0;
-        return `${dest}=${val} · r=${rem}`;
-      }
-      return `${dest}=${val}`;
+      const wide = el.operator[0] === 'D' && el.operator !== 'DIV';
+      const value = readDeviceValue(simState, primary, wide || el.operator === 'MUL' ? 'dword' : 'word');
+      if (el.operator !== 'DIV' && el.operator !== 'DDIV') return `${primary}=${value}`;
+      const remainder = offsetDeviceAddress(primary, wide ? 2 : 1);
+      return `${primary}=${value} · r=${
+        remainder ? readDeviceValue(simState, remainder, wide ? 'dword' : 'word') : 0
+      }`;
     }
     case 'INCDEC': {
-      const target = el.target.trim().toUpperCase();
-      const val = simState.registers[target] ?? 0;
-      return `${target}=${val}`;
+      const wide = el.operator.startsWith('DINC') || el.operator.startsWith('DDEC');
+      return `${primary}=${readDeviceValue(simState, primary, wide ? 'dword' : 'word')}`;
     }
-    case 'TRD': {
-      const dest = el.destination.trim().toUpperCase();
-      const hrAddr = offsetDeviceAddress(dest, 4);
-      const minAddr = offsetDeviceAddress(dest, 5);
-      const secAddr = offsetDeviceAddress(dest, 6);
-      const hh = String(hrAddr ? (simState.registers[hrAddr] ?? 0) : 0).padStart(2, '0');
-      const mm = String(minAddr ? (simState.registers[minAddr] ?? 0) : 0).padStart(2, '0');
-      const ss = String(secAddr ? (simState.registers[secAddr] ?? 0) : 0).padStart(2, '0');
-      return `${hh}:${mm}:${ss}`;
-    }
-    case 'TWR': {
-      const src = el.source.trim().toUpperCase();
-      const hrAddr = offsetDeviceAddress(src, 4);
-      const minAddr = offsetDeviceAddress(src, 5);
-      const secAddr = offsetDeviceAddress(src, 6);
-      const hh = String(hrAddr ? (simState.registers[hrAddr] ?? 0) : 0).padStart(2, '0');
-      const mm = String(minAddr ? (simState.registers[minAddr] ?? 0) : 0).padStart(2, '0');
-      const ss = String(secAddr ? (simState.registers[secAddr] ?? 0) : 0).padStart(2, '0');
-      return `${hh}:${mm}:${ss}`;
-    }
-    case 'SQR': {
-      const dest = el.destination.trim().toUpperCase();
-      return `${dest}=${simState.registers[dest] ?? 0}`;
-    }
+    case 'MOV':
+      return `${primary}=${readDeviceValue(simState, primary)}`;
+    case 'SQR':
+      return `${primary}=${readDeviceValue(simState, primary, el.wide ? 'dword' : 'word')}`;
     case 'FLOAT_MOV':
     case 'FLOAT_MATH':
-    case 'FLOAT_UNARY': {
-      const dest = el.destination.trim().toUpperCase();
-      const lo = simState.registers[dest] ?? 0;
-      const hiAddr = offsetDeviceAddress(dest, 1);
-      const hi = hiAddr ? (simState.registers[hiAddr] ?? 0) : 0;
-      const f = decodeFloat32Registers(lo, hi);
-      const formatted =
-        Math.abs(f) < 1e-6
-          ? '0.0'
-          : Number.isInteger(f)
-            ? f.toFixed(1)
-            : Number(f.toPrecision(4)).toString();
-      return `${dest}=${formatted}`;
-    }
-    case 'TZCP': {
-      const d0 = el.destination.trim().toUpperCase();
-      const d1 = offsetDeviceAddress(d0, 1);
-      const d2 = offsetDeviceAddress(d0, 2);
-      const readBit = (a: string | null) => {
-        if (!a) return false;
-        return a.startsWith('Y') ? Boolean(simState.outputs[a]) : Boolean(simState.relays[a]);
-      };
-      if (readBit(d0)) return `${d0}(<)=ON`;
-      if (readBit(d1)) return `${d1}(=)=ON`;
-      if (readBit(d2)) return `${d2}(>)=ON`;
-      return `${d0}..OFF`;
-    }
-    case 'COMPARE': {
-      const opA = el.operandA.trim().toUpperCase();
-      if (opA.startsWith('D')) {
-        return `${opA}=${simState.registers[opA] ?? 0}`;
-      }
-      if (opA.startsWith('T')) {
-        return `${opA}=${simState.timers[opA]?.currentValue ?? 0}`;
-      }
-      if (opA.startsWith('C')) {
-        return `${opA}=${simState.counters[opA]?.currentValue ?? 0}`;
-      }
-      return undefined;
-    }
+    case 'FLOAT_UNARY':
+      return `${primary}=${formatFloatValue(readDeviceValue(simState, primary, 'float'))}`;
+    case 'TRD':
+    case 'TWR':
+      return clock(primary);
     default:
       return undefined;
   }
