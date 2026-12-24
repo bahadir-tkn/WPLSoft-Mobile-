@@ -16,8 +16,8 @@
  *           boş bırakıldığında WPLSoft diyagramı programdan kendisi oluşturur.
  *   ...     Metin bölümleri: aygıt açıklamaları ("X0$&Start"), çıkış açıklamaları, sembol tablosu.
  *
- * Kodlaması örneklerle doğrulanmamış komutlar (TRD, TWR, TZCP, DMOVR, DSUBR, ...) için dosya
- * üretilmez; kullanıcıya hangi komutların desteklenmediği bildirilir.
+ * Kodlaması örneklerle doğrulanmamış komutlar (TRD, TWR, TZCP, DMOVR, DSUBR, DADD, DCNT, ...) ve
+ * T/C hedefli komutlar için dosya üretilmez; kullanıcıya hangi satırın desteklenmediği bildirilir.
  */
 import type { CompileResult, LadderProgram, PlcModelId } from '../types/plc';
 import { listDeviceComments } from './commentExport';

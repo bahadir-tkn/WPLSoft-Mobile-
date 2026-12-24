@@ -262,7 +262,7 @@ export function buildOutputElement(
   const modelError = unsupportedByModel(spec.opcode, model);
   if (modelError) return fail(-1, modelError);
   if (spec.kind === 'ZRST') {
-    const range = validateZrstRange(args[0], args[1], model);
+    const range = validateZrstRange(args[0], args[1], model, lenient);
     if (!range.valid || !range.startNorm || !range.endNorm) {
       return fail(-1, range.error ?? 'Geçersiz ZRST aralığı.');
     }

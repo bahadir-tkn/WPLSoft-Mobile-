@@ -778,3 +778,14 @@ test('Bölüm 8 (Şekil 8.10): D1115 akım modundaki kanalda V+ ve I+ köprülen
   // Bit 8 de ON ise 4–20 mA (Şekil 8.8)
   assert.equal(wires('MOV K257 D1115', 'D1110')[0], 'Akım kaynağı (4–20 mA) + ucu -> A/D I0+');
 });
+
+test('Eski sürümde kaydedilmiş, artık geçersiz sayılan ZRST aralığı projeyi açılmaz yapmaz; derleme hatası gösterilir', () => {
+  const p = load(['LD X0', 'ZRST C0 C10', 'LD X1', 'OUT Y0']);
+  const json = serializeProgramJson(p).replace('"C10"', '"C210"');
+  const restored = parseProgramJson(json);
+  assert.equal(restored.success, true, JSON.stringify(restored));
+  const compiled = compileLadderToIl(restored.program!);
+  assert.match(compiled.diagnostics.map((d) => d.message).join('\n'), /16 bit .* 32 bit .* birlikte kullanılamaz/);
+  // Yeni girişte aynı aralık yine reddedilir
+  assert.equal(parseIlToLadder('LD X0\nZRST C0 C210\nEND', 'DVP-SX2').success, false);
+});

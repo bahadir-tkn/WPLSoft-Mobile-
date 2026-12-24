@@ -137,11 +137,13 @@ export function offsetDeviceAddress(address: string, offset: number): string | n
 
 /**
  * Validates a ZRST S1 S2 zone reset pair (same writable prefix Y/M/S/T/C/D and S1 <= S2).
+ * `allowMixedCounters` is only for loading older saved projects; the compiler still reports the range.
  */
 export function validateZrstRange(
   startInput: string,
   endInput: string,
-  modelId: PlcModelId = 'DVP-SX2'
+  modelId: PlcModelId = 'DVP-SX2',
+  allowMixedCounters = false
 ): { valid: boolean; startNorm?: string; endNorm?: string; error?: string } {
   const resStart = validateAddress(startInput, 'rst_target', modelId);
   if (!resStart.valid || !resStart.parsed) {
@@ -158,6 +160,7 @@ export function validateZrstRange(
     };
   }
   if (
+    !allowMixedCounters &&
     resStart.parsed.prefix === 'C' &&
     isWideCounter(resStart.parsed.normalized) !== isWideCounter(resEnd.parsed.normalized)
   ) {

@@ -32,6 +32,8 @@ Merdiven (Ladder) diyagramı çizer, devreyi PLC'ye yüklemeden önce ekranda ç
   WPLSoft'tan kopyaladığınız komutları da bu programa aktarabilirsiniz.
 - **WPLSoft proje dosyası (.dvp):** DVP-SX2 programlarını WPLSoft'ta **Dosya → Aç** ile doğrudan açılan `.dvp` dosyası olarak indirin
   (aygıt açıklamaları dahil; WPLSoft 2.52 ile denendi). Komutları tek tek girmeniz gerekmez.
+  Dosya biçimi doğrulanmamış komutlar (32 bit aritmetik, ondalıklı işlemlerin çoğu, `DCNT`, saat komutları) varsa `.dvp` üretilmez;
+  uygulama hangi satırın desteklenmediğini söyler, o programlarda komut listesini kullanın.
 - **Açıklamalar (etiketler):** Kontak ve bobinlere "Start", "Motor" gibi açıklamalar yazın. Açıklamalı komut listesini indirebilir,
   açıklama listesini kopyalayıp WPLSoft'taki aygıt açıklamalarına girebilirsiniz.
 - **Kablo bağlantı rehberi:** Hangi kablonun PLC'nin hangi ucuna takılacağını adım adım gösterir.
@@ -40,15 +42,19 @@ Merdiven (Ladder) diyagramı çizer, devreyi PLC'ye yüklemeden önce ekranda ç
 
 ## Ders Kitabıyla Uyum
 
-Uygulama, *Delta DVP-PLC Serisi Programlama ve Otomasyon* kitabındaki konuları destekler:
+Uygulama, *Delta DVP-PLC Serisi Programlama ve Otomasyon* kitabının 1–10. bölümlerindeki komutları ve örnek diyagramları destekler:
 
-- Temel komutlar, zamanlayıcılar (100 ms / 10 ms / 1 ms), sayıcılar, özel röleler (`M1000`, `M1002`, `M1013`…)
-- Karşılaştırma, `MOV`, `CMP`, aritmetik ve ondalıklı işlemler, SX2 analog girişler (`D1110`…)
+- Temel komutlar, zamanlayıcılar (100 ms / 10 ms / 1 ms, toplayan tipler dahil), özel röleler (`M1000`, `M1002`, `M1013`…)
+- 16 bit sayıcılar (`CNT`), 32 bit yukarı/aşağı sayıcılar (`DCNT C200`…) ve yüksek hızlı sayıcılar
+- Karşılaştırma, `MOV`, `CMP`, 16 bit aritmetik (`ADD`, `SUB`, `MUL`, `DIV`, `SQR`), 32 bit aritmetik (`DADD`, `DSUB`, `DMUL`, `DDIV`, `DSQR`, `DINC`, `DDEC`)
+  ve ondalıklı işlemler (`DMOVR`, `DADDR`…); bayraklar (`M1020`–`M1022`) ve hata kodları (`M1067`, `M1068`, `D1067`)
+- SX2 analog girişler (`D1110`…), gerilim ve akım modu (`D1115`)
 - Gerçek zaman saati (`D1313`–`D1319`, `TRD`, `TWRP`, `TZCP`)
 - Adım (SFC) programlama: `S` adımları, `STL` ve `RET`
 - Diyagramlardaki **↑ / ↓** sonuç kenarı (`NP` / `PN`) ve WPLSoft'un "çıkıştan sonra AND" yazımı
 - Genişleme modülü adresleri (ör. pnömatik uygulamadaki `X20`–`X27`, `Y20`–`Y27`)
 
+- **STOP** gerçek PLC'deki gibi davranır: çıkışlar kapanır, kalıcı olmayan bellek silinir. Değerleri dondurup incelemek için **Tek Adım** düğmesini kullanın.
 - Simülatör, gerçek PLC'nin komut listesini satır satır çalıştırmasıyla birebir aynı sonucu verecek şekilde test edilir
   (ör. `ALT` giriş açıkken her taramada değişir, tek butonla aç/kapa için `ALTP` veya `LDP` kullanılır).
 
