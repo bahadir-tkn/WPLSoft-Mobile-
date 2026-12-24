@@ -915,4 +915,30 @@ test.describe('Mobile (390x844) — WPLSoft Mobile Touch & Layout Verification',
     await assertNoHeaderOverlap(page);
     errors.assertZeroErrors();
   });
+
+  test('Mobile: ladder branch lines never show through the open command menu', async ({ page }) => {
+    const errors = attachErrorCollectors(page);
+    await importIl(page, ['LD X0', 'OR X1', 'OR X2', 'OR X3', 'OR X4', 'OR X5', 'OUT Y0']);
+    // Çizgiler tıklamayı geçirir; en üstteki öğeyi ölçebilmek için bu kapatılır.
+    await page.addStyleTag({ content: '* { pointer-events: auto !important; }' });
+    const covering = (testId: string) =>
+      page.getByTestId(testId).evaluate((menu) => {
+        const r = menu.getBoundingClientRect();
+        const found = new Set<string>();
+        for (let y = r.top + 4; y < Math.min(r.bottom, innerHeight) - 4; y += 6) {
+          for (let x = r.left + 2; x < r.right - 2; x += 2) {
+            const top = document.elementFromPoint(x, y);
+            if (top && !menu.contains(top)) found.add(String(top.getAttribute('class')));
+          }
+        }
+        return [...found];
+      });
+    await page.getByRole('button', { name: 'Bildirimi kapat' }).click();
+    await page.getByTestId('mobile-command-menu-toggle').click();
+    expect(await covering('mobile-command-drawer')).toEqual([]);
+    await page.getByTestId('mobile-command-menu-toggle').click();
+    await page.getByTestId('header-more-btn').click();
+    expect(await covering('header-more-menu')).toEqual([]);
+    errors.assertZeroErrors();
+  });
 });

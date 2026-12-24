@@ -218,7 +218,7 @@ export const LadderGrid: React.FC<LadderGridProps> = ({
   };
 
   return (
-    <main className="flex-1 flex flex-col min-h-0 min-w-0 bg-[#E9EDF3]">
+    <main className="isolate flex-1 flex flex-col min-h-0 min-w-0 bg-[#E9EDF3]">
       {/* Slim Desktop-Only Edit Utility Strip (Hidden in Simulation & Compact Touch Modes to maximize diagram height) */}
       {!isOnline && !compactMode && (
         <div
