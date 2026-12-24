@@ -13,7 +13,7 @@ import { compileLadderToIl } from './ilCompiler';
 import { createInitialSimState, executeScanCycle } from './scanner';
 import { createRefState, parseRefIl, runRefScan, type RefState } from './plcReference';
 import { INDUSTRIAL_TEMPLATES } from './templates';
-import { BOOK } from './fixtures/bookExamples';
+import { BOOK, BOOK_FIGURES } from './fixtures/bookExamples';
 
 const SPECIAL_RELAYS = ['M1011', 'M1012', 'M1013', 'M1014'];
 const IGNORED_REGISTERS = /^D13(1[3-9])$/;
@@ -144,7 +144,7 @@ test('Simulator matches real PLC instruction-by-instruction execution for every 
 
 test('Simulator matches real PLC execution for every textbook example (except STL steps and TWR)', () => {
   const failures: string[] = [];
-  for (const [name, il] of Object.entries(BOOK)) {
+  for (const [name, il] of Object.entries({ ...BOOK, ...BOOK_FIGURES })) {
     if (/\b(STL|TWR|TWRP)\b/.test(il)) continue;
     const parsed = parseIlToLadder(il, 'DVP-SX2');
     assert.equal(parsed.success, true, `${name}: ${JSON.stringify(parsed.errors)}`);

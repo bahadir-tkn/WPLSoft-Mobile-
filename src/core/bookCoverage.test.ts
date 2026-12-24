@@ -27,6 +27,8 @@ import {
   writeDoubleWord,
 } from './scanner';
 import { formatMonitorValue, parseMonitorValue } from './monitorValue';
+import { BOOK_FIGURES } from './fixtures/bookExamples';
+import { analyzeProgramWiring } from './wiringAnalyzer';
 import { collectRegisterFormats, formatFloatValue, readDeviceValue } from './deviceValues';
 
 function load(lines: string[]): LadderProgram {
@@ -706,4 +708,73 @@ test('Bölüm 5: kalıcı bellek sınırları kılavuzdaki bellek haritasına uy
     ['T0', false], ['T250', false], ['D1115', true], ['M1068', true],
   ];
   for (const [address, latched] of edges) assert.equal(isLatchedDevice(address), latched, address);
+});
+
+test('Bölüm 10 (Şekil 10.17): tasnif programı bütün adımları sırayla dolaşır ve başa döner', () => {
+  const program = parseIlToLadder(BOOK_FIGURES['Şekil 10.17'], 'DVP-SX2').program!;
+  let s = createInitialSimState();
+  /** Sensörleri ayarlar, süre kadar bekler ve [etkin adımlar, açık çıkışlar] döndürür */
+  const go = (inputs: string[], ms = 100): string => {
+    const on = Object.fromEntries(inputs.map((x) => [x, true]));
+    for (let t = 0; t < ms; t += 50) s = executeScanCycle(program, { ...s, inputs: on }, 50);
+    const steps = Object.keys(s.relays).filter((k) => /^S\d+$/.test(k) && s.relays[k]).sort();
+    const outs = Object.keys(s.outputs).filter((k) => s.outputs[k]).sort();
+    return `${steps.join(' ')}: ${outs.join(' ')}`;
+  };
+  assert.equal(go(['X22'], 2000), 'S0: ', 'depo boşken bekler');
+  assert.equal(go([], 1200), 'S10: Y20');
+  assert.equal(go(['X20']), 'S11: ');
+  assert.equal(go([], 1600), 'S12: Y21');
+  assert.equal(go(['X23']), 'S13: Y23');
+  assert.equal(go(['X25']), 'S14: Y22');
+  assert.equal(go(['X24']), 'S15: Y24');
+  assert.equal(go([], 700), 'S16: Y20');
+  assert.equal(go(['X20']), 'S17: Y21');
+  assert.equal(go(['X23']), 'S18: Y26');
+  assert.equal(go(['X26']), 'S19: Y0');
+  assert.equal(go([], 2100), 'S20: Y0 Y25 Y4');
+  assert.equal(go([], 2100), 'S21: Y27');
+  // Renk/metal sensörüne göre ayrılma: X3=1, X4=0 -> S24; optik sayıcı X5 -> S13'e dönüş
+  assert.equal(go(['X27', 'X3']), 'S24: Y1 Y3 Y4');
+  assert.equal(go(['X5']), 'S13: Y23');
+});
+
+test('Bölüm 10 (Şekil 10.17): S22 seçimli dallanması ve S26 üzerinden S0 dönüşü', () => {
+  const program = parseIlToLadder(BOOK_FIGURES['Şekil 10.17'], 'DVP-SX2').program!;
+  const from = (step: string, ...scans: string[][]): string => {
+    let s = createInitialSimState();
+    s = executeScanCycle(program, s, 50); // M1002: S0 kurulur
+    s = { ...s, relays: { ...s.relays, S0: false, [step]: true } };
+    for (const inputs of scans) {
+      s = executeScanCycle(program, { ...s, inputs: Object.fromEntries(inputs.map((x) => [x, true])) }, 50);
+    }
+    const steps = Object.keys(s.relays).filter((k) => /^S\d+$/.test(k) && s.relays[k]);
+    const outs = Object.keys(s.outputs).filter((k) => s.outputs[k]).sort();
+    return `${steps.join(' ')}: ${outs.join(' ')}`;
+  };
+  assert.equal(from('S22', [], []), 'S23: Y1 Y2 Y4');
+  assert.equal(from('S22', ['X3', 'X4'], ['X3', 'X4']), 'S25: Y1 Y4');
+  assert.equal(from('S23', [], ['X5'], []), 'S13: Y23');
+  assert.equal(from('S26', ['X22']), 'S26: Y22');
+  assert.equal(from('S26', ['X22'], ['X22', 'X24'], ['X22']), 'S0: ');
+});
+
+test('Bölüm 8 (Şekil 8.10): D1115 akım modundaki kanalda V+ ve I+ köprülenir, gerilim modunda köprü yoktur', () => {
+  const wires = (d1115: string, register: string) =>
+    analyzeProgramWiring(load(['LD M1002', d1115, 'LD M1000', `MOV ${register} D100`]))
+      .connections.filter((c) => c.category === 'analog')
+      .map((c) => `${c.fromModule} ${c.fromTerminal} -> ${c.toModule} ${c.toTerminal}`);
+  const current = [
+    'Akım kaynağı (0–20 mA) + ucu -> A/D I2+',
+    'A/D I2+ -> A/D V2+',
+    'Akım kaynağı (0–20 mA) − ucu -> A/D VI2-',
+  ];
+  // K12: AD0 ve AD1 gerilim, AD2 ve AD3 akım (Şekil 8.9)
+  assert.deepEqual(wires('MOV K12 D1115', 'D1112'), current);
+  assert.deepEqual(wires('MOV K12 D1115', 'D1110'), [
+    'Analog kaynak (0–10V) + ucu -> A/D V0+',
+    'Analog kaynak (0–10V) − ucu -> A/D VI0-',
+  ]);
+  // Bit 8 de ON ise 4–20 mA (Şekil 8.8)
+  assert.equal(wires('MOV K257 D1115', 'D1110')[0], 'Akım kaynağı (4–20 mA) + ucu -> A/D I0+');
 });

@@ -1,7 +1,7 @@
 import type { LadderProgram } from '../types/plc';
 import { highSpeedCounterInputs } from './highSpeedCounters';
 import { isOutputElement, outputDevices } from './instructionSet';
-import { PLC_MODELS, SX2_ANALOG_INPUT_CHANNELS } from './plcModels';
+import { PLC_MODELS, SX2_ANALOG_INPUT_CHANNELS, getAnalogInputMode } from './plcModels';
 
 export type WireColor = 'red' | 'blue' | 'yellow' | 'green' | 'purple';
 
@@ -162,6 +162,70 @@ function pushLm35Wires(
     description: `LM35'in 0V ucu. GND bacağı hem VI${ch}- klemensine hem GROUND'a bağlıdır (föy Şekil 8.14).`,
     fromPinId: `gnd-${2 + ch}`,
     toPinId: `lm35-gnd-${ch}`,
+  });
+}
+
+/** Programın D1115'e sabit olarak yazdığı analog mod ayarı (MOV K12 D1115); yazılmıyorsa 0 = gerilim */
+function readAnalogSetup(program: LadderProgram): number {
+  let setup = 0;
+  for (const cell of program.rungs.flatMap((rung) => rung.rows.flat())) {
+    const el = cell.element;
+    if (el.kind === 'MOV' && el.destination.trim().toUpperCase() === 'D1115') {
+      const constant = /^K(\d+)$/i.exec(el.source.trim());
+      if (constant) setup = Number(constant[1]);
+    }
+  }
+  return setup;
+}
+
+/**
+ * Akım girişi, kitap Şekil 8.10 (b) ile aynı: kaynağın + ucu I+ ve V+ klemenslerine birlikte,
+ * − ucu VI- klemensine gider.
+ */
+function pushCurrentWires(
+  pushConn: (conn: Omit<WiringConnection, 'stepNumber'>) => void,
+  ai: UsedDeviceTerminal,
+  range: string
+) {
+  const ch = ai.index;
+  const source = `Akım kaynağı (${range})`;
+  const common = {
+    category: 'analog' as const,
+    color: 'purple' as const,
+    colorLabel: 'Analog',
+    toModule: 'A/D',
+    deviceAddress: ai.address,
+    deviceComment: ai.comment,
+  };
+  pushConn({
+    ...common,
+    id: `ai-iplus-${ch}`,
+    fromModule: source,
+    fromTerminal: '+ ucu',
+    toTerminal: `I${ch}+`,
+    description: `${ai.comment ? `${ai.comment} (${ai.address})` : `${ai.address} kanalı`}. D1115 bu kanalı akım girişi seçiyor: ${range} sinyalin + ucu.`,
+    fromPinId: `src-plus-${ch}`,
+    toPinId: `ad-I${ch}+`,
+  });
+  pushConn({
+    ...common,
+    id: `ai-bridge-${ch}`,
+    fromModule: 'A/D',
+    fromTerminal: `I${ch}+`,
+    toTerminal: `V${ch}+`,
+    description: `Akım ölçümünde I${ch}+ ve V${ch}+ klemensleri kısa bir kabloyla birleştirilir (Şekil 8.10 b).`,
+    fromPinId: `adbridge-I${ch}+`,
+    toPinId: `adbridge-V${ch}+`,
+  });
+  pushConn({
+    ...common,
+    id: `ai-vminus-${ch}`,
+    fromModule: source,
+    fromTerminal: '− ucu',
+    toTerminal: `VI${ch}-`,
+    description: `${ai.address} kanalının − (ortak) ucu; akımın dönüş yolu.`,
+    fromPinId: `src-minus-${ch}`,
+    toPinId: `ad-VI${ch}-`,
   });
 }
 
@@ -405,8 +469,14 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
   }
 
   // 4) Analog girişler (A/D): kaynağın + ucu -> Vn+, - ucu -> VIn-
+  const analogSetup = { D1115: readAnalogSetup(program) };
   for (const ai of onboardAnalogs) {
     const ch = ai.index;
+    const mode = getAnalogInputMode(analogSetup, ch);
+    if (mode.unit === 'mA') {
+      pushCurrentWires(pushConn, ai, mode.id === 'current4_20' ? '4–20 mA' : '0–20 mA');
+      continue;
+    }
     if (isLm35Channel(ai)) {
       pushLm35Wires(pushConn, ai);
       continue;

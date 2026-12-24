@@ -53,7 +53,8 @@ export function createRefState(): RefState {
 export function parseRefIl(il: string): RefInstruction[] {
   return il
     .split('\n')
-    .map((l) => l.replace(/\/\/.*$/, '').trim())
+    // Kitap ondalık sayıları virgülle basar (F10,000)
+    .map((l) => l.replace(/\/\/.*$/, '').replace(/\bF(-?\d+),(\d+)/g, 'F$1.$2').trim())
     .filter((l) => l && !l.startsWith(';'))
     .map((l) => {
       const [opcode, ...operands] = l.split(/\s+/);
