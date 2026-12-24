@@ -5,6 +5,7 @@ import type {
   LadderRung,
 } from '../types/plc';
 import { LADDER_COIL_COLUMN } from './plcModels';
+import { isOutputElement, type OutputElement } from './instructionSet';
 
 export type LogicAstNode =
   | { kind: 'WIRE' }
@@ -39,25 +40,7 @@ export type LogicAstNode =
       children: LogicAstNode[];
     };
 
-export type OutputAstElement = Extract<
-  CellElement,
-  | { kind: 'COIL' }
-  | { kind: 'TMR' }
-  | { kind: 'CNT' }
-  | { kind: 'MOV' }
-  | { kind: 'ALT' }
-  | { kind: 'ZRST' }
-  | { kind: 'CMP' }
-  | { kind: 'MATH' }
-  | { kind: 'SQR' }
-  | { kind: 'FLOAT_MOV' }
-  | { kind: 'FLOAT_MATH' }
-  | { kind: 'FLOAT_UNARY' }
-  | { kind: 'INCDEC' }
-  | { kind: 'TRD' }
-  | { kind: 'TWR' }
-  | { kind: 'TZCP' }
->;
+export type OutputAstElement = OutputElement;
 
 export interface OutputGroupAst {
   logic: LogicAstNode | null;
@@ -123,26 +106,6 @@ class UnionFind {
   }
 }
 
-export function isOutputElement(el: CellElement): el is OutputAstElement {
-  return (
-    el.kind === 'COIL' ||
-    el.kind === 'TMR' ||
-    el.kind === 'CNT' ||
-    el.kind === 'MOV' ||
-    el.kind === 'ALT' ||
-    el.kind === 'ZRST' ||
-    el.kind === 'CMP' ||
-    el.kind === 'MATH' ||
-    el.kind === 'SQR' ||
-    el.kind === 'FLOAT_MOV' ||
-    el.kind === 'FLOAT_MATH' ||
-    el.kind === 'FLOAT_UNARY' ||
-    el.kind === 'INCDEC' ||
-    el.kind === 'TRD' ||
-    el.kind === 'TWR' ||
-    el.kind === 'TZCP'
-  );
-}
 
 export function isLogicElement(el: CellElement): boolean {
   return el.kind === 'CONTACT' || el.kind === 'COMPARE' || el.kind === 'HLINE' || el.kind === 'EDGE';

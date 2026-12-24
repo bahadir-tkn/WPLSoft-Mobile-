@@ -2,18 +2,15 @@ import type {
   CellElement,
   CompareOperator,
   ContactKind,
-  FloatMathOperator,
-  FloatUnaryOperator,
-  IncDecOperator,
   LadderCellData,
   LadderProgram,
   LadderRung,
-  MathOperator,
   PlcModelId,
 } from '../types/plc';
-import { validateAddress, validateZrstRange } from './addressing';
+import { splitCommandTokens, validateAddress } from './addressing';
+import { OPCODE_ALIASES, buildOutputElement, getOutputSpec } from './instructionSet';
 import { createBlankProgram, createEmptyCell, createEmptyRow, createEndRung } from './gridFactory';
-import { LADDER_COIL_COLUMN, LADDER_TOTAL_COLUMNS, PLC_MODELS } from './plcModels';
+import { LADDER_COIL_COLUMN, LADDER_TOTAL_COLUMNS } from './plcModels';
 import { alignOutputBranchesLeft } from './ladderLayout';
 
 export const MAX_IL_INPUT_BYTES = 512 * 1024; // 512 KB hard cap
@@ -72,10 +69,6 @@ interface MpsLeafBranch {
 }
 
 const COMPARE_OPS: CompareOperator[] = ['>=', '<=', '<>', '=', '>', '<'];
-const MATH_OPS = new Set<MathOperator>(['ADD', 'SUB', 'MUL', 'DIV']);
-const FLOAT_MATH_OPS = new Set<FloatMathOperator>(['DADDR', 'DSUBR', 'DMULR', 'DDIVR']);
-const FLOAT_UNARY_OPS = new Set<FloatUnaryOperator>(['DESQR', 'FLT']);
-const INCDEC_OPS = new Set<IncDecOperator>(['INC', 'INCP', 'DEC', 'DECP']);
 
 function parseContactOpcode(
   opcode: string
@@ -501,11 +494,7 @@ export function cleanIlLine(raw: string): string {
  * sonuç yazan komutlar (MOV, CMP, ADD...) için hedef operand.
  */
 export function commentTargetForInstruction(opcode: string, tokens: string[]): string | null {
-  const op = opcode.toUpperCase();
-  let idx = 1;
-  if (['MOV', 'SQR', 'FLT', 'DMOVR', 'DESQR'].includes(op)) idx = 2;
-  else if (['CMP', 'ADD', 'SUB', 'MUL', 'DIV', 'DADDR', 'DSUBR', 'DMULR', 'DDIVR'].includes(op)) idx = 3;
-  else if (op === 'TZCP') idx = 4;
+  const idx = 1 + (getOutputSpec(opcode.toUpperCase())?.primary ?? 0);
   const raw = tokens[idx]?.toUpperCase();
   return raw && /^[XYMSTCD]\d{1,5}$/.test(raw) ? raw : null;
 }
@@ -843,7 +832,7 @@ export function parseIlToLadder(
       continue;
     }
 
-    const tokens = cleaned.split(/[\s,]+/).filter(Boolean);
+    const tokens = splitCommandTokens(cleaned);
     if (tokens.length === 0) continue;
 
     const opcode = tokens[0].toUpperCase();
@@ -1158,526 +1147,30 @@ export function parseIlToLadder(
       continue;
     }
 
-    // Output Coils: OUT / SET / RST
-    if (opcode === 'OUT' || opcode === 'SET' || opcode === 'RST') {
-      const addrToken = tokens[1];
-      if (!addrToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: `${opcode} komutu için hedef adres eksik.`,
-        });
-        continue;
-      }
-      const role = opcode === 'RST' ? 'rst_target' : 'bit_coil';
-      const check = validateAddress(addrToken, role, model);
-      if (!check.valid || !check.parsed) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: check.error ?? `Geçersiz ${opcode} adresi: ${addrToken}`,
-        });
-        continue;
-      }
-      if (check.warning) warnings.push(`Satır ${lineNumber}: ${check.warning}`);
-
-      pushOutputElement({
-        kind: 'COIL',
-        coilType: opcode,
-        address: check.parsed.normalized,
-      });
-      continue;
-    }
-
-    // Application Outputs: TMR / CNT (supports both K constant and D register presets)
-    if (opcode === 'TMR' || opcode === 'CNT') {
-      const addrToken = tokens[1];
-      const presetToken = tokens[2];
-      if (!addrToken || !presetToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: `${opcode} için adres ve hedef değer gerekir (örn. ${opcode} ${
-            opcode === 'TMR' ? 'T0 K50 veya T0 D500' : 'C0 K5 veya C0 D10'
-          }).`,
-        });
-        continue;
-      }
-      const addrCheck = validateAddress(
-        addrToken,
-        opcode === 'TMR' ? 'timer' : 'counter',
-        model
-      );
-      const presetCheck = validateAddress(presetToken, 'preset', model);
-      if (!addrCheck.valid || !addrCheck.parsed) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: addrCheck.error ?? `Geçersiz ${opcode} adresi: ${addrToken}`,
-        });
-        continue;
-      }
-      if (!presetCheck.valid || !presetCheck.parsed) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: presetCheck.error ?? `Geçersiz ${opcode} hedef değeri: ${presetToken}`,
-        });
-        continue;
-      }
-
-      pushOutputElement(
-        opcode === 'TMR'
-          ? {
-              kind: 'TMR',
-              address: addrCheck.parsed.normalized,
-              preset: presetCheck.parsed.normalized,
-            }
-          : {
-              kind: 'CNT',
-              address: addrCheck.parsed.normalized,
-              preset: presetCheck.parsed.normalized,
-            }
-      );
-      continue;
-    }
-
-    // Application Output: MOV
-    if (opcode === 'MOV') {
-      const srcToken = tokens[1];
-      const dstToken = tokens[2];
-      if (!srcToken || !dstToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: 'MOV komutu için kaynak ve hedef gerekir (örn. MOV K100 D0).',
-        });
-        continue;
-      }
-      const srcCheck = validateAddress(srcToken, 'word_source', model);
-      const dstCheck = validateAddress(dstToken, 'word_dest', model);
-      if (!srcCheck.valid || !srcCheck.parsed) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: srcCheck.error ?? `Geçersiz MOV kaynağı: ${srcToken}`,
-        });
-        continue;
-      }
-      if (!dstCheck.valid || !dstCheck.parsed) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: dstCheck.error ?? `Geçersiz MOV hedefi: ${dstToken}`,
-        });
-        continue;
-      }
-
-      pushOutputElement({
-        kind: 'MOV',
-        source: srcCheck.parsed.normalized,
-        destination: dstCheck.parsed.normalized,
-      });
-      continue;
-    }
-
-    // Application Output: ALT / ALTP (Flip-Flop)
-    if (opcode === 'ALT' || opcode === 'ALTP') {
-      const targetToken = tokens[1];
-      if (!targetToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: 'ALT komutu için hedef bit adresi gerekir (örn. ALT Y0 veya ALT M0).',
-        });
-        continue;
-      }
-      const check = validateAddress(targetToken, 'bit_coil', model);
-      if (!check.valid || !check.parsed) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: check.error ?? `Geçersiz ALT hedefi: ${targetToken}`,
-        });
-        continue;
-      }
-      if (check.warning) warnings.push(`Satır ${lineNumber}: ${check.warning}`);
-      pushOutputElement({
-        kind: 'ALT',
-        target: check.parsed.normalized,
-        pulsed: opcode === 'ALTP' || undefined,
-      });
-      continue;
-    }
-
-    // Application Output: ZRST S1 S2
-    if (opcode === 'ZRST') {
-      const s1Token = tokens[1];
-      const s2Token = tokens[2];
-      if (!s1Token || !s2Token) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: 'ZRST komutu için başlangıç ve bitiş adresi gerekir (örn. ZRST Y0 Y5).',
-        });
-        continue;
-      }
-      const zRes = validateZrstRange(s1Token, s2Token, model);
-      if (!zRes.valid || !zRes.startNorm || !zRes.endNorm) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: zRes.error ?? 'Geçersiz ZRST aralığı.',
-        });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'ZRST',
-        start: zRes.startNorm,
-        end: zRes.endNorm,
-      });
-      continue;
-    }
-
-    // Application Output: CMP S1 S2 D
-    if (opcode === 'CMP') {
-      const s1Token = tokens[1];
-      const s2Token = tokens[2];
-      const dstToken = tokens[3];
-      if (!s1Token || !s2Token || !dstToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: 'CMP komutu için 3 operand gerekir (örn. CMP D0 K50 M0).',
-        });
-        continue;
-      }
-      const s1 = validateAddress(s1Token, 'word_source', model);
-      const s2 = validateAddress(s2Token, 'word_source', model);
-      const dst = validateAddress(dstToken, 'bit_coil', model);
-      if (!s1.valid || !s1.parsed) {
-        errors.push({ lineNumber, rawLine, message: s1.error ?? `Geçersiz CMP S1: ${s1Token}` });
-        continue;
-      }
-      if (!s2.valid || !s2.parsed) {
-        errors.push({ lineNumber, rawLine, message: s2.error ?? `Geçersiz CMP S2: ${s2Token}` });
-        continue;
-      }
-      if (!dst.valid || !dst.parsed) {
-        errors.push({ lineNumber, rawLine, message: dst.error ?? `Geçersiz CMP D: ${dstToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'CMP',
-        source1: s1.parsed.normalized,
-        source2: s2.parsed.normalized,
-        destination: dst.parsed.normalized,
-      });
-      continue;
-    }
-
-    // Arithmetic: ADD / SUB / MUL / DIV S1 S2 D
-    if (MATH_OPS.has(opcode as MathOperator)) {
-      const s1Token = tokens[1];
-      const s2Token = tokens[2];
-      const dstToken = tokens[3];
-      if (!s1Token || !s2Token || !dstToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: `${opcode} komutu için 3 operand gerekir (örn. ${opcode} D0 K10 D2).`,
-        });
-        continue;
-      }
-      const s1 = validateAddress(s1Token, 'word_source', model);
-      const s2 = validateAddress(s2Token, 'word_source', model);
-      const dst = validateAddress(dstToken, 'word_dest', model);
-      if (!s1.valid || !s1.parsed) {
-        errors.push({ lineNumber, rawLine, message: s1.error ?? `Geçersiz ${opcode} S1: ${s1Token}` });
-        continue;
-      }
-      if (!s2.valid || !s2.parsed) {
-        errors.push({ lineNumber, rawLine, message: s2.error ?? `Geçersiz ${opcode} S2: ${s2Token}` });
-        continue;
-      }
-      if (!dst.valid || !dst.parsed) {
-        errors.push({ lineNumber, rawLine, message: dst.error ?? `Geçersiz ${opcode} D: ${dstToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'MATH',
-        operator: opcode as MathOperator,
-        source1: s1.parsed.normalized,
-        source2: s2.parsed.normalized,
-        destination: dst.parsed.normalized,
-      });
-      continue;
-    }
-
-    // Increment / Decrement: INC / INCP / DEC / DECP D
-    if (INCDEC_OPS.has(opcode as IncDecOperator)) {
-      const targetToken = tokens[1];
-      if (!targetToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: `${opcode} komutu için hedef D registerı gerekir (örn. ${opcode} D0).`,
-        });
-        continue;
-      }
-      const dst = validateAddress(targetToken, 'word_dest', model);
-      if (!dst.valid || !dst.parsed) {
-        errors.push({ lineNumber, rawLine, message: dst.error ?? `Geçersiz ${opcode} hedefi: ${targetToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'INCDEC',
-        operator: opcode as IncDecOperator,
-        target: dst.parsed.normalized,
-      });
-      continue;
-    }
-
-    // RTC Read: TRD D
-    if (opcode === 'TRD') {
-      if (!PLC_MODELS[model].hasRtc) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: `TRD komutu ${PLC_MODELS[model].label} modelinde desteklenmez (dahili RTC yalnızca DVP-SX2 modelinde mevcuttur).`,
-        });
-        continue;
-      }
-      const dstToken = tokens[1];
-      if (!dstToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: 'TRD komutu için hedef başlangıç registerı gerekir (örn. TRD D0).',
-        });
-        continue;
-      }
-      const dst = validateAddress(dstToken, 'word_dest', model);
-      if (!dst.valid || !dst.parsed) {
-        errors.push({ lineNumber, rawLine, message: dst.error ?? `Geçersiz TRD hedefi: ${dstToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'TRD',
-        destination: dst.parsed.normalized,
-      });
-      continue;
-    }
-
-    // Integer Square Root: SQR S D
-    if (opcode === 'SQR') {
-      const srcToken = tokens[1];
-      const dstToken = tokens[2];
-      if (!srcToken || !dstToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: 'SQR komutu için kaynak ve hedef gerekir (örn. SQR K16 D0).',
-        });
-        continue;
-      }
-      const src = validateAddress(srcToken, 'word_source', model);
-      const dst = validateAddress(dstToken, 'word_dest', model);
-      if (!src.valid || !src.parsed) {
-        errors.push({ lineNumber, rawLine, message: src.error ?? `Geçersiz SQR S: ${srcToken}` });
-        continue;
-      }
-      if (!dst.valid || !dst.parsed) {
-        errors.push({ lineNumber, rawLine, message: dst.error ?? `Geçersiz SQR D: ${dstToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'SQR',
-        source: src.parsed.normalized,
-        destination: dst.parsed.normalized,
-      });
-      continue;
-    }
-
-    // 32-Bit Floating Point Move: DMOVR S D
-    if (opcode === 'DMOVR') {
-      const srcToken = tokens[1];
-      const dstToken = tokens[2];
-      if (!srcToken || !dstToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: 'DMOVR komutu için kaynak ve hedef gerekir (örn. DMOVR F10.000 D10).',
-        });
-        continue;
-      }
-      const src = validateAddress(srcToken, 'float_source', model);
-      const dst = validateAddress(dstToken, 'word_dest', model);
-      if (!src.valid || !src.parsed) {
-        errors.push({ lineNumber, rawLine, message: src.error ?? `Geçersiz DMOVR S: ${srcToken}` });
-        continue;
-      }
-      if (!dst.valid || !dst.parsed) {
-        errors.push({ lineNumber, rawLine, message: dst.error ?? `Geçersiz DMOVR D: ${dstToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'FLOAT_MOV',
-        source: src.parsed.normalized,
-        destination: dst.parsed.normalized,
-      });
-      continue;
-    }
-
-    // 32-Bit Floating Point Arithmetic: DADDR / DSUBR / DMULR / DDIVR S1 S2 D
-    if (FLOAT_MATH_OPS.has(opcode as FloatMathOperator)) {
-      const s1Token = tokens[1];
-      const s2Token = tokens[2];
-      const dstToken = tokens[3];
-      if (!s1Token || !s2Token || !dstToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: `${opcode} komutu için 3 operand gerekir (örn. ${opcode} D10 D20 D30).`,
-        });
-        continue;
-      }
-      const s1 = validateAddress(s1Token, 'float_source', model);
-      const s2 = validateAddress(s2Token, 'float_source', model);
-      const dst = validateAddress(dstToken, 'word_dest', model);
-      if (!s1.valid || !s1.parsed) {
-        errors.push({ lineNumber, rawLine, message: s1.error ?? `Geçersiz ${opcode} S1: ${s1Token}` });
-        continue;
-      }
-      if (!s2.valid || !s2.parsed) {
-        errors.push({ lineNumber, rawLine, message: s2.error ?? `Geçersiz ${opcode} S2: ${s2Token}` });
-        continue;
-      }
-      if (!dst.valid || !dst.parsed) {
-        errors.push({ lineNumber, rawLine, message: dst.error ?? `Geçersiz ${opcode} D: ${dstToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'FLOAT_MATH',
-        operator: opcode as FloatMathOperator,
-        source1: s1.parsed.normalized,
-        source2: s2.parsed.normalized,
-        destination: dst.parsed.normalized,
-      });
-      continue;
-    }
-
-    // 32-Bit Float Unary: DESQR S D, FLT S D
-    if (FLOAT_UNARY_OPS.has(opcode as FloatUnaryOperator)) {
-      const srcToken = tokens[1];
-      const dstToken = tokens[2];
-      if (!srcToken || !dstToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: `${opcode} komutu için kaynak ve hedef gerekir (örn. ${opcode} D30 D40).`,
-        });
-        continue;
-      }
-      const op = opcode as FloatUnaryOperator;
-      const src = validateAddress(srcToken, op === 'FLT' ? 'word_source' : 'float_source', model);
-      const dst = validateAddress(dstToken, 'word_dest', model);
-      if (!src.valid || !src.parsed) {
-        errors.push({ lineNumber, rawLine, message: src.error ?? `Geçersiz ${opcode} S: ${srcToken}` });
-        continue;
-      }
-      if (!dst.valid || !dst.parsed) {
-        errors.push({ lineNumber, rawLine, message: dst.error ?? `Geçersiz ${opcode} D: ${dstToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'FLOAT_UNARY',
-        operator: op,
-        source: src.parsed.normalized,
-        destination: dst.parsed.normalized,
-      });
-      continue;
-    }
-
-    // RTC Write: TWR / TWRP S (also accepts textbook TRW / TRWP typo aliases)
-    if (opcode === 'TWR' || opcode === 'TWRP' || opcode === 'TRW' || opcode === 'TRWP') {
-      const canonicalOp = opcode === 'TWRP' || opcode === 'TRWP' ? 'TWRP' : 'TWR';
-      if (opcode === 'TRW' || opcode === 'TRWP') {
+    // Çıkış komutları (OUT, TMR, MOV, ADD, TRD ...): tanımlar instructionSet tablosundadır.
+    const outputSpec = getOutputSpec(OPCODE_ALIASES[opcode] ?? opcode);
+    if (outputSpec) {
+      if (opcode in OPCODE_ALIASES) {
         warnings.push(
-          `Satır ${lineNumber}: "${opcode}" yazımı Delta kitap kısaltması olarak "${canonicalOp}" (API 167) komutuna dönüştürüldü.`
+          `Satır ${lineNumber}: "${opcode}" yazımı Delta kitap kısaltması olarak "${outputSpec.opcode}" (API 167) komutuna dönüştürüldü.`
         );
       }
-      if (!PLC_MODELS[model].hasRtc) {
+      const args = tokens.slice(1, 1 + outputSpec.operands.length);
+      if (args.length < outputSpec.operands.length) {
         errors.push({
           lineNumber,
           rawLine,
-          message: `${canonicalOp} komutu ${PLC_MODELS[model].label} modelinde desteklenmez (dahili RTC yalnızca DVP-SX2 modelinde mevcuttur).`,
+          message: `${outputSpec.opcode} komutu için ${outputSpec.operands.length} operand gerekir (örn. ${outputSpec.example}).`,
         });
         continue;
       }
-      const srcToken = tokens[1];
-      if (!srcToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: `${canonicalOp} komutu için kaynak başlangıç registerı gerekir (örn. ${canonicalOp} D10).`,
-        });
+      const built = buildOutputElement(outputSpec, args, model);
+      if (!built.ok) {
+        errors.push({ lineNumber, rawLine, message: built.error });
         continue;
       }
-      const src = validateAddress(srcToken, 'word_dest', model);
-      if (!src.valid || !src.parsed) {
-        errors.push({ lineNumber, rawLine, message: src.error ?? `Geçersiz ${canonicalOp} kaynağı: ${srcToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'TWR',
-        pulsed: canonicalOp === 'TWRP' || undefined,
-        source: src.parsed.normalized,
-      });
-      continue;
-    }
-
-    // RTC Time Zone Compare: TZCP S1 S2 S D
-    if (opcode === 'TZCP') {
-      const s1Token = tokens[1];
-      const s2Token = tokens[2];
-      const curToken = tokens[3];
-      const dstToken = tokens[4];
-      if (!s1Token || !s2Token || !curToken || !dstToken) {
-        errors.push({
-          lineNumber,
-          rawLine,
-          message: 'TZCP komutu için 4 operand gerekir (örn. TZCP D0 D10 D20 M0).',
-        });
-        continue;
-      }
-      const s1 = validateAddress(s1Token, 'word_dest', model);
-      const s2 = validateAddress(s2Token, 'word_dest', model);
-      const cur = validateAddress(curToken, 'word_dest', model);
-      const dst = validateAddress(dstToken, 'bit_coil', model);
-      if (!s1.valid || !s1.parsed) {
-        errors.push({ lineNumber, rawLine, message: s1.error ?? `Geçersiz TZCP S1: ${s1Token}` });
-        continue;
-      }
-      if (!s2.valid || !s2.parsed) {
-        errors.push({ lineNumber, rawLine, message: s2.error ?? `Geçersiz TZCP S2: ${s2Token}` });
-        continue;
-      }
-      if (!cur.valid || !cur.parsed) {
-        errors.push({ lineNumber, rawLine, message: cur.error ?? `Geçersiz TZCP S: ${curToken}` });
-        continue;
-      }
-      if (!dst.valid || !dst.parsed) {
-        errors.push({ lineNumber, rawLine, message: dst.error ?? `Geçersiz TZCP Hedef: ${dstToken}` });
-        continue;
-      }
-      pushOutputElement({
-        kind: 'TZCP',
-        start1: s1.parsed.normalized,
-        start2: s2.parsed.normalized,
-        current: cur.parsed.normalized,
-        destination: dst.parsed.normalized,
-      });
+      for (const w of built.warnings) warnings.push(`Satır ${lineNumber}: ${w}`);
+      pushOutputElement(built.element);
       continue;
     }
 

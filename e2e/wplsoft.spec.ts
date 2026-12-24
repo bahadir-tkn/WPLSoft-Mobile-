@@ -108,6 +108,21 @@ async function submitQuickCommand(page: Page, cmd: string) {
   await page.getByTestId('quick-command-submit').click();
 }
 
+/** IL kodunu "Dosya / IL > İçe Aktar" penceresinden yükler. */
+async function importIl(page: Page, lines: string[]) {
+  const openBtn = page.getByTestId('open-project-io-btn');
+  if (await openBtn.isVisible()) {
+    await openBtn.click();
+  } else {
+    await page.getByTestId('header-more-btn').click();
+    await page.getByTestId('header-more-menu').getByText('Dosya / IL Aktar').click();
+  }
+  await page.getByTestId('io-tab-import-il').click();
+  await page.getByTestId('import-il-textarea').fill([...lines, 'END'].join('\n'));
+  await page.getByTestId('convert-il-btn').click();
+  await expect(page.getByTestId('project-io-modal')).toBeHidden();
+}
+
 test.describe('Desktop (1440x900) — WPLSoft Mobile Full Verification', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/');
@@ -512,6 +527,130 @@ test.describe('Desktop (1440x900) — WPLSoft Mobile Full Verification', () => {
     errors.assertZeroErrors();
   });
 
+  test('32-bit commands: DADD by quick command, DCNT through the cell editor, both run in the simulator', async ({ page }) => {
+    const errors = attachErrorCollectors(page);
+    await submitQuickCommand(page, 'LD X0');
+    await submitQuickCommand(page, 'DADD K100000 K23456 D2');
+    await expect(page.getByTestId('cell-0-0-8')).toContainText('DADD');
+    // Sayıcı: hücre penceresinden DCNT C200 K2
+    await page.getByTestId('cell-1-0-0').click();
+    await submitQuickCommand(page, 'LD X1');
+    await submitQuickCommand(page, 'CNT C0 K5');
+    await page.getByTestId('cell-1-0-8').dblclick();
+    await page.getByTestId('app-cmd-DCNT').click();
+    await page.locator('#cell-primary-input').fill('C5');
+    await page.locator('#cell-secondary-input').fill('K2');
+    const apply = page.getByRole('dialog').getByRole('button', { name: 'Uygula', exact: true });
+    await expect(apply).toBeDisabled(); // DCNT 16 bit sayıcı kabul etmez
+    await page.locator('#cell-primary-input').fill('C200');
+    await apply.click();
+    await expect(page.getByTestId('il-code-list')).toContainText(/DCNT\s*C200\s*K2/);
+
+    await page.getByTestId('toggle-online-btn').click();
+    await page.getByTestId('input-btn-X0').click();
+    await expect(page.getByTestId('cell-0-0-8')).toContainText('D2=123456');
+    for (let i = 0; i < 4; i += 1) {
+      await page.getByTestId('input-btn-X1').click();
+      await page.waitForTimeout(120);
+    }
+    await expect(page.getByTestId('cell-1-0-8')).toContainText('2/2');
+    await page.getByTestId('dm-tab-registers').click();
+    await expect(page.getByTestId('register-wide-D2')).toContainText('123456');
+    errors.assertZeroErrors();
+  });
+
+  test('STOP closes outputs and clears non-latched memory; Tek Adım freezes values', async ({ page }) => {
+    const errors = attachErrorCollectors(page);
+    await importIl(page, ['LD X0', 'SET M10', 'SET M600', 'LD M10', 'OUT Y0', 'LD M1013', 'CNT C0 K500', 'LD M1002', 'INC D500']);
+    await page.getByTestId('toggle-online-btn').click();
+    const y0 = page.getByTestId('output-led-Y0');
+    await page.getByTestId('input-btn-X0').click();
+    await expect(y0).toHaveAttribute('aria-label', /ON/);
+    await page.getByTestId('input-btn-X0').click();
+
+    // Tek Adım: değerler olduğu gibi kalır, her basışta bir tarama ilerler
+    await page.getByTestId('sim-step-btn').click();
+    await expect(page.locator('footer')).toContainText('TEK ADIM');
+    await expect(y0).toHaveAttribute('aria-label', /ON/);
+    const scans = async () => Number(/#(\d+)/.exec(await page.locator('footer').innerText())![1]);
+    const before = await scans();
+    await page.getByTestId('sim-step-btn').click();
+    await expect.poll(scans).toBe(before + 1);
+
+    // STOP: çıkış kapanır, M10 silinir, kalıcı M600 ve D500 durur
+    await page.getByTestId('sim-stop-btn').click();
+    await expect(y0).toHaveAttribute('aria-label', /OFF/);
+    await expect(page.locator('footer')).toContainText('STOP');
+    await page.getByTestId('sim-run-btn').click();
+    await expect(y0).toHaveAttribute('aria-label', /OFF/);
+    await page.getByTestId('dm-tab-registers').click();
+    await expect(page.getByTestId('register-value-D500')).toHaveText('2'); // M1002 her RUN'da bir kez
+    errors.assertZeroErrors();
+  });
+
+  test('Value window writes 16/32-bit K, H and B values (Şekil 7.5)', async ({ page }) => {
+    const errors = attachErrorCollectors(page);
+    await importIl(page, ['LD X0', 'ADD D10 K50 D20', 'LD X1', 'DADD D30 K1 D40']);
+    await page.getByTestId('toggle-online-btn').click();
+    await page.getByTestId('dm-tab-registers').click();
+    const write = async (cell: string, device: string, bits: 16 | 32, base: 'K' | 'H' | 'B', text: string) => {
+      await page.getByTestId(cell).click();
+      const modal = page.getByTestId('online-value-modal');
+      await modal.getByRole('button', { name: device, exact: true }).click();
+      await page.getByTestId(`online-value-bits-${bits}`).click();
+      await page.getByTestId(`online-value-base-${base}`).click();
+      await page.getByTestId('online-value-input').fill(text);
+      await page.getByTestId('online-value-apply-btn').click();
+      await expect(modal).toBeHidden();
+    };
+    await write('cell-0-0-8', 'D10', 16, 'K', '-120');
+    await expect(page.getByTestId('register-value-D10')).toHaveText('-120');
+    await write('cell-0-0-8', 'D10', 16, 'H', 'FF');
+    await expect(page.getByTestId('register-value-D10')).toHaveText('255');
+    await write('cell-0-0-8', 'D10', 16, 'B', '1010');
+    await expect(page.getByTestId('register-value-D10')).toHaveText('10');
+    await write('cell-1-0-8', 'D30', 32, 'K', '70000');
+    await expect(page.getByTestId('register-value-D30')).toHaveText('4464');
+    await expect(page.getByTestId('register-value-D31')).toHaveText('1');
+    // Aralık dışı değer reddedilir
+    await page.getByTestId('cell-0-0-8').click();
+    await page.getByTestId('online-value-bits-16').click();
+    await page.getByTestId('online-value-base-K').click();
+    await page.getByTestId('online-value-input').fill('40000');
+    await page.getByTestId('online-value-apply-btn').click();
+    await expect(page.getByTestId('online-value-modal')).toContainText('-32768 ile 32767');
+    errors.assertZeroErrors();
+  });
+
+  test('RTC can be set to any date and reset; D1115 switches the analog card to current mode', async ({ page }) => {
+    const errors = attachErrorCollectors(page);
+    await importIl(page, ['LD X0', 'MOV K4 D1115', 'LD M1000', 'MOV D1112 D0', 'AND>= D1315 K8', 'AND< D1315 K22', 'OUT Y1']);
+    await page.getByTestId('open-wiring-btn').click();
+    const wiring = page.getByTestId('wiring-diagram-modal');
+    await expect(wiring).toContainText('Akım kaynağı (0–20 mA)');
+    await page.keyboard.press('Escape');
+    await expect(wiring).toBeHidden();
+
+    await page.getByTestId('toggle-online-btn').click();
+    await page.getByTestId('dm-tab-sx2').click();
+    await expect(page.getByTestId('analog-mode-D1112')).toContainText('Gerilim');
+    const setClock = async (value: string) => {
+      await page.getByTestId('rtc-custom-input').fill(value);
+      await page.getByTestId('rtc-custom-apply-btn').click();
+    };
+    await setClock('2026-10-26T21:59:58');
+    await expect(page.getByTestId('rtc-formatted-clock')).toContainText('26.10.2026');
+    await page.getByTestId('dm-tab-io').click();
+    await expect(page.getByTestId('output-led-Y1')).toHaveAttribute('aria-label', /ON/);
+    await expect(page.getByTestId('output-led-Y1')).toHaveAttribute('aria-label', /OFF/); // 22:00'de kapanır
+    await page.getByTestId('input-btn-X0').click();
+    await page.getByTestId('dm-tab-sx2').click();
+    await expect(page.getByTestId('analog-mode-D1112')).toContainText('Akım');
+    await page.getByTestId('rtc-reset-btn').click();
+    await expect(page.getByTestId('rtc-formatted-clock')).toContainText('01.01.2000');
+    errors.assertZeroErrors();
+  });
+
   test('WPLSoft .dvp export downloads a project file for DVP-SX2', async ({ page }) => {
     const errors = attachErrorCollectors(page);
     await page.getByTestId('open-templates-btn').click();
@@ -751,6 +890,29 @@ test.describe('Mobile (390x844) — WPLSoft Mobile Touch & Layout Verification',
     await expect(page.getByTestId('cell-0-0-8')).toContainText('Y0');
 
     await assertNoHorizontalOverflow(page);
+    errors.assertZeroErrors();
+  });
+
+  test('Mobile: 32-bit command from the palette, value window and device monitor fit the screen', async ({ page }) => {
+    const errors = attachErrorCollectors(page);
+    await importIl(page, ['LD X0', 'DADD K100000 K1 D2', 'LD X1', 'DCNT C200 K2']);
+    await page.getByTestId('mobile-command-menu-toggle').click();
+    await page.getByTestId('mobile-command-search').fill('DADD');
+    await expect(page.getByTestId('mobile-command-drawer')).toContainText('32-Bit Toplama');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('toggle-online-btn').click();
+    await page.getByTestId('input-btn-X0').click();
+    await expect(page.getByTestId('cell-0-0-8')).toContainText('D2=100001');
+    await page.getByTestId('cell-0-0-8').click();
+    await expect(page.getByTestId('online-value-live')).toContainText('100001');
+    const box = (await page.getByTestId('online-value-modal').boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(390);
+    await page.keyboard.press('Escape');
+    await page.getByTestId('dm-tab-registers').click();
+    await expect(page.getByTestId('register-wide-D2')).toContainText('100001');
+    await assertNoHorizontalOverflow(page);
+    await assertNoHeaderOverlap(page);
     errors.assertZeroErrors();
   });
 });

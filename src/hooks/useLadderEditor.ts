@@ -16,7 +16,8 @@ import {
   insertRungAfter,
 } from '../core/gridFactory';
 import { compileLadderToIl } from '../core/ilCompiler';
-import { getStepHeader, isLogicElement, isOutputElement } from '../core/ast';
+import { getStepHeader, isLogicElement } from '../core/ast';
+import { isOutputElement } from '../core/instructionSet';
 import {
   applyQuickCommandOnProgram,
   commitHistory,
@@ -26,6 +27,7 @@ import {
   setDeviceCommentOnProgram,
   undoHistory,
   type EditorHistoryState,
+  extractPrimaryAddress,
 } from '../core/ladderOperations';
 import {
   DEFAULT_PLC_MODEL,
@@ -69,37 +71,6 @@ function cloneRungs(rungs: LadderRung[]): LadderRung[] {
       }))
     ),
   }));
-}
-
-function getPrimaryAddress(el: CellElement): string | null {
-  switch (el.kind) {
-    case 'CONTACT':
-    case 'COIL':
-    case 'TMR':
-    case 'CNT':
-      return el.address;
-    case 'MOV':
-    case 'CMP':
-    case 'MATH':
-    case 'SQR':
-    case 'FLOAT_MOV':
-    case 'FLOAT_MATH':
-    case 'FLOAT_UNARY':
-    case 'TRD':
-    case 'TZCP':
-      return el.destination;
-    case 'TWR':
-      return el.source;
-    case 'ALT':
-    case 'INCDEC':
-      return el.target;
-    case 'ZRST':
-      return el.start;
-    case 'COMPARE':
-      return el.operandA;
-    default:
-      return null;
-  }
 }
 
 function createDefaultElementForTool(toolId: FunctionToolId): CellElement | null {
@@ -385,7 +356,7 @@ export function useLadderEditor(
       }
 
       const nextComments = { ...baseProgram.deviceComments };
-      const primaryAddr = getPrimaryAddress(element);
+      const primaryAddr = extractPrimaryAddress(element);
       if (primaryAddr && comment !== undefined) {
         const cleaned = comment.trim();
         if (cleaned) nextComments[primaryAddr] = cleaned;

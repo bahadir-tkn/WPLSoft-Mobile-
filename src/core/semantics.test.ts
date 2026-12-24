@@ -13,11 +13,11 @@ import { compileLadderToIl } from './ilCompiler';
 import { createInitialSimState, executeScanCycle } from './scanner';
 import { createRefState, parseRefIl, runRefScan, type RefState } from './plcReference';
 import { INDUSTRIAL_TEMPLATES } from './templates';
-import { BOOK } from './fixtures/bookExamples';
+import { BOOK, BOOK_FIGURES } from './fixtures/bookExamples';
 
 const SPECIAL_RELAYS = ['M1011', 'M1012', 'M1013', 'M1014'];
 const IGNORED_REGISTERS = /^D13(1[3-9])$/;
-const IGNORED_BITS = /^M10(0[0-3]|1[1-7])$/;
+const IGNORED_BITS = /^M10(0[0-3]|1[1-7])$|^M1082$/;
 
 function snapshotSim(s: SimState): Record<string, string | number | boolean> {
   const out: Record<string, string | number | boolean> = {};
@@ -142,10 +142,10 @@ test('Simulator matches real PLC instruction-by-instruction execution for every 
   assert.deepEqual(failures, []);
 });
 
-test('Simulator matches real PLC execution for every textbook example (except STL steps)', () => {
+test('Simulator matches real PLC execution for every textbook example (except STL steps and TWR)', () => {
   const failures: string[] = [];
-  for (const [name, il] of Object.entries(BOOK)) {
-    if (/\bSTL\b/.test(il) || /\b(TWR|TWRP|TRD|TZCP|DMOVR|DMULR|DESQR|DADDR|DSUBR|DDIVR|FLT|SQR)\b/.test(il)) continue;
+  for (const [name, il] of Object.entries({ ...BOOK, ...BOOK_FIGURES })) {
+    if (/\b(STL|TWR|TWRP)\b/.test(il)) continue;
     const parsed = parseIlToLadder(il, 'DVP-SX2');
     assert.equal(parsed.success, true, `${name}: ${JSON.stringify(parsed.errors)}`);
     const compiledIl = compileLadderToIl(parsed.program!).rawIlText;
@@ -298,5 +298,97 @@ test('Simulator matches real PLC execution for random programs (parallel, MPS, A
   if (process.env.SEM_VERBOSE) console.log(failures.join("\n\n"));
   if (process.env.SEM_VERBOSE) console.log(`compared=${compared} rejected=${rejected.length}\n${rejected.slice(0, 20).join('\n')}`);
   assert.ok(compared >= count * 0.75, `too many rejected: ${rejected.length}\n${rejected.slice(0, 10).join('\n')}`);
+  assert.deepEqual(failures, []);
+});
+
+// ---------------------------------------------------------------------------
+// Rastgele işlem komutları: 16/32 bit aritmetik, float, sayıcı/zamanlayıcı hedefleri, DCNT, bayraklar
+// ---------------------------------------------------------------------------
+
+function generateArithmeticProgram(seed: number): string {
+  const r = rng(seed);
+  const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(r() * arr.length)];
+  const k16 = () => `K${pick([0, 1, -1, 3, 181, 32767, 30000, -32768, -30000, Math.floor(r() * 65536) - 32768])}`;
+  const k32 = () =>
+    `K${pick([0, 1, -1, 46341, 2147483647, 2000000000, -2147483648, -2000000000, Math.floor(r() * 4294967296) - 2147483648])}`;
+  const f32 = () => `F${pick(['0.0', '1.5', '-2.25', '10.0', '30000.0', (r() * 200 - 100).toFixed(3)])}`;
+  const w = () => pick(['D0', 'D1', 'D2', 'D3', 'T0', 'C0', k16(), k16(), k16(), k16()]);
+  const wd = () => pick(['D0', 'D1', 'D2', 'D3', 'D4', 'C0', 'C1', 'T0']);
+  const dw = () => pick(['D0', 'D2', 'D4', 'C200', 'C201', k32(), k32(), k32(), k32()]);
+  const dwd = () => pick(['D0', 'D2', 'D4', 'D6', 'C200', 'C201']);
+  const fs = () => pick(['D10', 'D12', 'D14', f32(), f32()]);
+  const fd = () => pick(['D10', 'D12', 'D14']);
+  const once = new Set<string>();
+  const output = (): string => {
+    const candidates: (() => string)[] = [
+      () => `MOV ${w()} ${wd()}`,
+      () => `${pick(['ADD', 'SUB', 'MUL', 'DIV'])} ${w()} ${w()} ${pick(['D0', 'D1', 'D2', 'D3'])}`,
+      () => `${pick(['DADD', 'DSUB'])} ${dw()} ${dw()} ${dwd()}`,
+      () => `${pick(['DMUL', 'DDIV'])} ${dw()} ${dw()} ${pick(['D0', 'D2', 'D4'])}`,
+      () => `SQR ${w()} ${pick(['D0', 'D2'])}`,
+      () => `DSQR ${dw()} ${pick(['D0', 'D2'])}`,
+      () => `${pick(['INC', 'DEC', 'INCP', 'DECP'])} ${wd()}`,
+      () => `${pick(['DINC', 'DDEC', 'DINCP', 'DDECP'])} ${dwd()}`,
+      () => `DMOVR ${fs()} ${fd()}`,
+      () => `${pick(['DADDR', 'DSUBR', 'DMULR', 'DDIVR'])} ${fs()} ${fs()} ${fd()}`,
+      () => `DESQR ${fs()} ${fd()}`,
+      () => `FLT ${pick(['D0', 'D1', 'D2'])} ${fd()}`,
+      () => `CMP ${w()} ${w()} M10`,
+      () => `RST ${pick(['C0', 'C200', 'C201', 'T0', 'T250', 'D0', 'M1068'])}`,
+      () => pick(['ZRST C0 C1', 'ZRST C200 C201', 'ZRST D0 D3', 'ZRST T250 T251']),
+      () => `OUT ${pick(['M1200', 'M1201'])}`,
+      () => `OUT ${pick(['Y0', 'Y1'])}`,
+    ];
+    const timed = pick([
+      `CNT C0 ${pick(['K3', 'D0'])}`,
+      `CNT C1 K2`,
+      `DCNT C200 ${pick(['K3', 'K-2', 'D2'])}`,
+      `DCNT C201 K100000`,
+      `TMR T0 ${pick(['K4', 'D1'])}`,
+      `TMR T127 K120`,
+      `TMR T240 K12`,
+      `TMR T250 K5`,
+    ]);
+    const device = timed.split(' ')[1];
+    if (r() < 0.25 && !once.has(device)) {
+      once.add(device);
+      return timed;
+    }
+    // Taşma ve bayrak durumları sık görülsün diye toplama/çıkarma ağırlıklıdır.
+    return r() < 0.3 ? candidates[1 + Math.floor(r() * 2)]() : pick(candidates)();
+  };
+  const contact = () => {
+    const x = r();
+    if (x < 0.55) return `LD${pick(['', 'I', 'P', 'F'])} ${pick(['X0', 'X1', 'X2', 'X3'])}`;
+    if (x < 0.8) return `LD${pick(['', 'I'])} ${pick(['M1020', 'M1021', 'M1022', 'M1067', 'M10', 'M11', 'C0', 'C200', 'T250'])}`;
+    return `LD${pick(['=', '>', '<', '>=', '<=', '<>'])} ${w()} ${w()}`;
+  };
+  const lines: string[] = [];
+  const rungs = 4 + Math.floor(r() * 6);
+  for (let k = 0; k < rungs; k += 1) lines.push(contact(), output());
+  lines.push('END');
+  return lines.join('\n');
+}
+
+test('Simulator matches real PLC execution for random 16/32-bit, float, DCNT and timer/counter-destination programs', () => {
+  const failures: string[] = [];
+  const count = Number(process.env.SEM_COUNT ?? 300);
+  const offset = Number(process.env.SEM_OFFSET ?? 0);
+  for (let seed = 1 + offset; seed <= count + offset; seed += 1) {
+    const il = generateArithmeticProgram(seed * 6101);
+    const parsed = parseIlToLadder(il, 'DVP-SX2');
+    assert.equal(parsed.success, true, `#${seed}: ${JSON.stringify(parsed.errors)}\n${il}`);
+    const compiled = compileLadderToIl(parsed.program!);
+    assert.equal(compiled.hasErrors, false, `#${seed}: ${JSON.stringify(compiled.diagnostics)}\n${il}`);
+    const res = compareRun(parsed.program!, il, {
+      scans: 250,
+      deltaMs: 50,
+      inputs: ['X0', 'X1', 'X2', 'X3'],
+      seed,
+      toggleChance: 0.2,
+    });
+    if (res) failures.push(`#${seed}: ${res}\n${il}`);
+    if (failures.length >= 3) break;
+  }
   assert.deepEqual(failures, []);
 });

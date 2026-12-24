@@ -6,8 +6,14 @@ import type {
   LadderProgram,
   LadderRung,
 } from '../types/plc';
-import { offsetDeviceAddress } from './addressing';
-import { createEmptyCell, createEmptyRow, createEmptyRung } from './gridFactory';
+import {
+  formatOutput,
+  isOutputElement,
+  outputDevices,
+  outputOpcode,
+  primaryOutputAddress,
+} from './instructionSet';
+import { createEmptyRow, createEmptyRung } from './gridFactory';
 import { getStepHeader } from './ast';
 import { LADDER_COIL_COLUMN, LADDER_TOTAL_COLUMNS } from './plcModels';
 import { parseQuickCommand, type QuickCommandSuccess } from './quickCommand';
@@ -101,59 +107,19 @@ export function redoHistory(history: EditorHistoryState): EditorHistoryState {
   };
 }
 
-export function isOutputElement(element: CellElement): boolean {
-  return (
-    element.kind === 'COIL' ||
-    element.kind === 'TMR' ||
-    element.kind === 'CNT' ||
-    element.kind === 'MOV' ||
-    element.kind === 'ALT' ||
-    element.kind === 'ZRST' ||
-    element.kind === 'CMP' ||
-    element.kind === 'MATH' ||
-    element.kind === 'SQR' ||
-    element.kind === 'FLOAT_MOV' ||
-    element.kind === 'FLOAT_MATH' ||
-    element.kind === 'FLOAT_UNARY' ||
-    element.kind === 'INCDEC' ||
-    element.kind === 'TRD' ||
-    element.kind === 'TWR' ||
-    element.kind === 'TZCP'
-  );
-}
-
 export function isLogicElement(element: CellElement): boolean {
   return element.kind === 'CONTACT' || element.kind === 'COMPARE' || element.kind === 'EDGE';
 }
 
+/** Hücrenin ana adresi: açıklama ve arama bu adrese göre yapılır (kontakta kendisi, komutta hedef). */
 export function extractPrimaryAddress(element: CellElement): string | null {
+  if (isOutputElement(element)) return primaryOutputAddress(element);
   switch (element.kind) {
     case 'CONTACT':
-    case 'COIL':
-    case 'TMR':
-    case 'CNT':
-      return element.address.toUpperCase();
-    case 'MOV':
-    case 'CMP':
-    case 'MATH':
-    case 'SQR':
-    case 'FLOAT_MOV':
-    case 'FLOAT_MATH':
-    case 'FLOAT_UNARY':
-    case 'TRD':
-    case 'TZCP':
-      return element.destination.toUpperCase();
-    case 'TWR':
-      return element.source.toUpperCase();
-    case 'ALT':
-    case 'INCDEC':
-      return element.target.toUpperCase();
-    case 'ZRST':
-      return element.start.toUpperCase();
-    case 'COMPARE':
-      return element.operandA.toUpperCase();
     case 'STL':
       return element.address.toUpperCase();
+    case 'COMPARE':
+      return element.operandA.toUpperCase();
     default:
       return null;
   }
@@ -719,6 +685,7 @@ export interface AddressCrossRefEntry {
 }
 
 export function describeCellElement(el: CellElement): string {
+  if (isOutputElement(el)) return formatOutput(el);
   switch (el.kind) {
     case 'CONTACT': {
       const tag =
@@ -733,38 +700,6 @@ export function describeCellElement(el: CellElement): string {
     }
     case 'COMPARE':
       return `${el.operator} ${el.operandA} ${el.operandB}`;
-    case 'COIL':
-      return `${el.coilType} ${el.address}`;
-    case 'TMR':
-      return `TMR ${el.address} ${el.preset}`;
-    case 'CNT':
-      return `CNT ${el.address} ${el.preset}`;
-    case 'MOV':
-      return `MOV ${el.source} ${el.destination}`;
-    case 'ALT':
-      return `${el.pulsed ? 'ALTP' : 'ALT'} ${el.target}`;
-    case 'ZRST':
-      return `ZRST ${el.start} ${el.end}`;
-    case 'CMP':
-      return `CMP ${el.source1} ${el.source2} ${el.destination}`;
-    case 'MATH':
-      return `${el.operator} ${el.source1} ${el.source2} ${el.destination}`;
-    case 'SQR':
-      return `SQR ${el.source} ${el.destination}`;
-    case 'FLOAT_MOV':
-      return `DMOVR ${el.source} ${el.destination}`;
-    case 'FLOAT_MATH':
-      return `${el.operator} ${el.source1} ${el.source2} ${el.destination}`;
-    case 'FLOAT_UNARY':
-      return `${el.operator} ${el.source} ${el.destination}`;
-    case 'INCDEC':
-      return `${el.operator} ${el.target}`;
-    case 'TRD':
-      return `TRD ${el.destination}`;
-    case 'TWR':
-      return `${el.pulsed ? 'TWRP' : 'TWR'} ${el.source}`;
-    case 'TZCP':
-      return `TZCP ${el.start1} ${el.start2} ${el.current} ${el.destination}`;
     case 'HLINE':
       return 'HLINE';
     case 'EDGE':
@@ -780,6 +715,12 @@ export function describeCellElement(el: CellElement): string {
   }
 }
 
+/** CMP / TZCP sonucunun yazıldığı üç bitin anlamı */
+const COMPARE_RESULT_FLAGS: Partial<Record<string, readonly string[]>> = {
+  CMP: ['>', '=', '<'],
+  TZCP: ['<', '=', '>'],
+};
+
 function collectCellReferences(
   cell: LadderCellData
 ): { address: string; role: 'read' | 'write'; opcodeLabel: string }[] {
@@ -793,6 +734,19 @@ function collectCellReferences(
     refs.push({ address: norm, role, opcodeLabel });
   };
 
+  if (isOutputElement(el)) {
+    const opcode = outputOpcode(el);
+    const flags = COMPARE_RESULT_FLAGS[opcode];
+    for (const { address, access, offset } of outputDevices(el)) {
+      refs.push({
+        address,
+        role: access,
+        opcodeLabel: flags && access === 'write' ? `${opcode}(${flags[offset]})` : opcode,
+      });
+    }
+    return refs;
+  }
+
   switch (el.kind) {
     case 'CONTACT':
       addIfDevice(el.address, 'read', el.contactType);
@@ -804,80 +758,6 @@ function collectCellReferences(
       addIfDevice(el.operandA, 'read', `CMP(${el.operator})`);
       addIfDevice(el.operandB, 'read', `CMP(${el.operator})`);
       break;
-    case 'COIL':
-      addIfDevice(el.address, 'write', el.coilType);
-      break;
-    case 'TMR':
-      addIfDevice(el.address, 'write', 'TMR');
-      addIfDevice(el.preset, 'read', 'TMR');
-      break;
-    case 'CNT':
-      addIfDevice(el.address, 'write', 'CNT');
-      addIfDevice(el.preset, 'read', 'CNT');
-      break;
-    case 'MOV':
-      addIfDevice(el.source, 'read', 'MOV');
-      addIfDevice(el.destination, 'write', 'MOV');
-      break;
-    case 'ALT':
-      addIfDevice(el.target, 'write', el.pulsed ? 'ALTP' : 'ALT');
-      break;
-    case 'ZRST':
-      addIfDevice(el.start, 'write', 'ZRST');
-      addIfDevice(el.end, 'write', 'ZRST');
-      break;
-    case 'CMP': {
-      addIfDevice(el.source1, 'read', 'CMP');
-      addIfDevice(el.source2, 'read', 'CMP');
-      addIfDevice(el.destination, 'write', 'CMP(>)');
-      const d1 = offsetDeviceAddress(el.destination, 1);
-      const d2 = offsetDeviceAddress(el.destination, 2);
-      if (d1) addIfDevice(d1, 'write', 'CMP(=)');
-      if (d2) addIfDevice(d2, 'write', 'CMP(<)');
-      break;
-    }
-    case 'MATH':
-      addIfDevice(el.source1, 'read', el.operator);
-      addIfDevice(el.source2, 'read', el.operator);
-      addIfDevice(el.destination, 'write', el.operator);
-      break;
-    case 'SQR':
-      addIfDevice(el.source, 'read', 'SQR');
-      addIfDevice(el.destination, 'write', 'SQR');
-      break;
-    case 'FLOAT_MOV':
-      addIfDevice(el.source, 'read', 'DMOVR');
-      addIfDevice(el.destination, 'write', 'DMOVR');
-      break;
-    case 'FLOAT_MATH':
-      addIfDevice(el.source1, 'read', el.operator);
-      addIfDevice(el.source2, 'read', el.operator);
-      addIfDevice(el.destination, 'write', el.operator);
-      break;
-    case 'FLOAT_UNARY':
-      addIfDevice(el.source, 'read', el.operator);
-      addIfDevice(el.destination, 'write', el.operator);
-      break;
-    case 'INCDEC':
-      addIfDevice(el.target, 'write', el.operator);
-      break;
-    case 'TRD':
-      addIfDevice(el.destination, 'write', 'TRD');
-      break;
-    case 'TWR':
-      addIfDevice(el.source, 'read', el.pulsed ? 'TWRP' : 'TWR');
-      break;
-    case 'TZCP': {
-      addIfDevice(el.start1, 'read', 'TZCP');
-      addIfDevice(el.start2, 'read', 'TZCP');
-      addIfDevice(el.current, 'read', 'TZCP');
-      addIfDevice(el.destination, 'write', 'TZCP(<)');
-      const d1 = offsetDeviceAddress(el.destination, 1);
-      const d2 = offsetDeviceAddress(el.destination, 2);
-      if (d1) addIfDevice(d1, 'write', 'TZCP(=)');
-      if (d2) addIfDevice(d2, 'write', 'TZCP(>)');
-      break;
-    }
     default:
       break;
   }

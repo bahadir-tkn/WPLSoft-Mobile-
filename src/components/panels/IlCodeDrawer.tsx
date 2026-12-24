@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { CompileResult, IlOpcode } from '../../types/plc';
 import { copyTextToClipboard } from '../../core/clipboard';
+import { getOutputSpec } from '../../core/instructionSet';
 
 import { commentForInstruction } from '../../core/commentExport';
 
@@ -29,40 +30,7 @@ interface IlCodeDrawerProps {
 
 function opcodeColorClass(opcode: IlOpcode): string {
   if (opcode === 'END') return 'text-[#64748B] font-bold';
-  if (
-    opcode === 'OUT' ||
-    opcode === 'SET' ||
-    opcode === 'RST' ||
-    opcode === 'TMR' ||
-    opcode === 'CNT' ||
-    opcode === 'MOV' ||
-    opcode === 'ALT' ||
-    opcode === 'ALTP' ||
-    opcode === 'ZRST' ||
-    opcode === 'CMP' ||
-    opcode === 'ADD' ||
-    opcode === 'SUB' ||
-    opcode === 'MUL' ||
-    opcode === 'DIV' ||
-    opcode === 'SQR' ||
-    opcode === 'DMOVR' ||
-    opcode === 'DADDR' ||
-    opcode === 'DSUBR' ||
-    opcode === 'DMULR' ||
-    opcode === 'DDIVR' ||
-    opcode === 'DESQR' ||
-    opcode === 'FLT' ||
-    opcode === 'INC' ||
-    opcode === 'INCP' ||
-    opcode === 'DEC' ||
-    opcode === 'DECP' ||
-    opcode === 'TRD' ||
-    opcode === 'TWR' ||
-    opcode === 'TWRP' ||
-    opcode === 'TZCP'
-  ) {
-    return 'text-[#0F766E] font-bold';
-  }
+  if (getOutputSpec(opcode)) return 'text-[#0F766E] font-bold';
   return 'text-[#0B4EA2] font-bold';
 }
 

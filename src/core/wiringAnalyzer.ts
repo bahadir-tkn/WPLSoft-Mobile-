@@ -1,6 +1,7 @@
 import type { LadderProgram } from '../types/plc';
-import { offsetDeviceAddress } from './addressing';
-import { PLC_MODELS, SX2_ANALOG_INPUT_CHANNELS } from './plcModels';
+import { highSpeedCounterInputs } from './highSpeedCounters';
+import { isOutputElement, outputDevices } from './instructionSet';
+import { PLC_MODELS, SX2_ANALOG_INPUT_CHANNELS, getAnalogInputMode } from './plcModels';
 
 export type WireColor = 'red' | 'blue' | 'yellow' | 'green' | 'purple';
 
@@ -164,6 +165,70 @@ function pushLm35Wires(
   });
 }
 
+/** Programın D1115'e sabit olarak yazdığı analog mod ayarı (MOV K12 D1115); yazılmıyorsa 0 = gerilim */
+function readAnalogSetup(program: LadderProgram): number {
+  let setup = 0;
+  for (const cell of program.rungs.flatMap((rung) => rung.rows.flat())) {
+    const el = cell.element;
+    if (el.kind === 'MOV' && el.destination.trim().toUpperCase() === 'D1115') {
+      const constant = /^K(\d+)$/i.exec(el.source.trim());
+      if (constant) setup = Number(constant[1]);
+    }
+  }
+  return setup;
+}
+
+/**
+ * Akım girişi, kitap Şekil 8.10 (b) ile aynı: kaynağın + ucu I+ ve V+ klemenslerine birlikte,
+ * − ucu VI- klemensine gider.
+ */
+function pushCurrentWires(
+  pushConn: (conn: Omit<WiringConnection, 'stepNumber'>) => void,
+  ai: UsedDeviceTerminal,
+  range: string
+) {
+  const ch = ai.index;
+  const source = `Akım kaynağı (${range})`;
+  const common = {
+    category: 'analog' as const,
+    color: 'purple' as const,
+    colorLabel: 'Analog',
+    toModule: 'A/D',
+    deviceAddress: ai.address,
+    deviceComment: ai.comment,
+  };
+  pushConn({
+    ...common,
+    id: `ai-iplus-${ch}`,
+    fromModule: source,
+    fromTerminal: '+ ucu',
+    toTerminal: `I${ch}+`,
+    description: `${ai.comment ? `${ai.comment} (${ai.address})` : `${ai.address} kanalı`}. D1115 bu kanalı akım girişi seçiyor: ${range} sinyalin + ucu.`,
+    fromPinId: `src-plus-${ch}`,
+    toPinId: `ad-I${ch}+`,
+  });
+  pushConn({
+    ...common,
+    id: `ai-bridge-${ch}`,
+    fromModule: 'A/D',
+    fromTerminal: `I${ch}+`,
+    toTerminal: `V${ch}+`,
+    description: `Akım ölçümünde I${ch}+ ve V${ch}+ klemensleri kısa bir kabloyla birleştirilir (Şekil 8.10 b).`,
+    fromPinId: `adbridge-I${ch}+`,
+    toPinId: `adbridge-V${ch}+`,
+  });
+  pushConn({
+    ...common,
+    id: `ai-vminus-${ch}`,
+    fromModule: source,
+    fromTerminal: '− ucu',
+    toTerminal: `VI${ch}-`,
+    description: `${ai.address} kanalının − (ortak) ucu; akımın dönüş yolu.`,
+    fromPinId: `src-minus-${ch}`,
+    toPinId: `ad-VI${ch}-`,
+  });
+}
+
 /**
  * Inspects any LadderProgram and lists the patch cables for the BETİ Delta PLC training panel
  * (DVP-20SX2, transistor outputs) used in the lab, matching the lab sheets (Şekil 4):
@@ -205,23 +270,11 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
         const el = cell.element;
         switch (el.kind) {
           case 'CONTACT':
-          case 'COIL':
             inspectAddress(el.address);
-            break;
-          case 'TMR':
-          case 'CNT':
-            inspectAddress(el.preset);
-            break;
-          case 'MOV':
-            inspectAddress(el.source);
-            inspectAddress(el.destination);
             break;
           case 'COMPARE':
             inspectAddress(el.operandA);
             inspectAddress(el.operandB);
-            break;
-          case 'ALT':
-            inspectAddress(el.target);
             break;
           case 'ZRST': {
             const s1 = parseOctalIoAddress(el.start);
@@ -234,49 +287,11 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
             }
             break;
           }
-          case 'CMP': {
-            inspectAddress(el.source1);
-            inspectAddress(el.source2);
-            inspectAddress(el.destination);
-            const d1 = offsetDeviceAddress(el.destination, 1);
-            const d2 = offsetDeviceAddress(el.destination, 2);
-            if (d1) inspectAddress(d1);
-            if (d2) inspectAddress(d2);
-            break;
-          }
-          case 'MATH':
-          case 'FLOAT_MATH':
-            inspectAddress(el.source1);
-            inspectAddress(el.source2);
-            inspectAddress(el.destination);
-            break;
-          case 'SQR':
-          case 'FLOAT_MOV':
-          case 'FLOAT_UNARY':
-            inspectAddress(el.source);
-            inspectAddress(el.destination);
-            break;
-          case 'INCDEC':
-            inspectAddress(el.target);
-            break;
-          case 'TRD':
-            inspectAddress(el.destination);
-            break;
-          case 'TWR':
-            inspectAddress(el.source);
-            break;
-          case 'TZCP': {
-            inspectAddress(el.start1);
-            inspectAddress(el.start2);
-            inspectAddress(el.current);
-            inspectAddress(el.destination);
-            const d1 = offsetDeviceAddress(el.destination, 1);
-            const d2 = offsetDeviceAddress(el.destination, 2);
-            if (d1) inspectAddress(d1);
-            if (d2) inspectAddress(d2);
-            break;
-          }
           default:
+            if (!isOutputElement(el)) break;
+            for (const { address } of outputDevices(el)) inspectAddress(address);
+            // Yüksek hızlı sayıcılar (C233–C254) X girişlerini doğrudan sayar.
+            if (el.kind === 'CNT') highSpeedCounterInputs(el.address).forEach(inspectAddress);
             break;
         }
       }
@@ -454,8 +469,14 @@ export function analyzeProgramWiring(program: LadderProgram): WiringPlan {
   }
 
   // 4) Analog girişler (A/D): kaynağın + ucu -> Vn+, - ucu -> VIn-
+  const analogSetup = { D1115: readAnalogSetup(program) };
   for (const ai of onboardAnalogs) {
     const ch = ai.index;
+    const mode = getAnalogInputMode(analogSetup, ch);
+    if (mode.unit === 'mA') {
+      pushCurrentWires(pushConn, ai, mode.id === 'current4_20' ? '4–20 mA' : '0–20 mA');
+      continue;
+    }
     if (isLm35Channel(ai)) {
       pushLm35Wires(pushConn, ai);
       continue;

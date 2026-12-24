@@ -22,6 +22,52 @@ export interface AddressValidationResult {
 
 const VALID_PREFIXES = new Set<string>(['X', 'Y', 'M', 'S', 'T', 'C', 'D', 'K', 'F']);
 
+/** 32 bit sayıcıların (DCNT) ilk numarası */
+export const FIRST_WIDE_COUNTER = 200;
+const INT32_MIN = -2147483648;
+const INT32_MAX = 2147483647;
+
+/** Bit aygıtları (X, Y, M, S) yalnızca bu rollerde kullanılabilir; diğer roller kelime (word) bekler. */
+const BIT_DEVICE_ROLES = new Set<AddressRole>(['any', 'bit_contact', 'bit_coil', 'rst_target']);
+const TIMER_ROLES = new Set<AddressRole>(['any', 'bit_contact', 'rst_target', 'timer', 'word_source', 'word_dest_tc']);
+const COUNTER_ROLES = new Set<AddressRole>([
+  'any',
+  'bit_contact',
+  'rst_target',
+  'counter',
+  'counter16',
+  'counter32',
+  'word_source',
+  'word_dest_tc',
+  'dword_source',
+  'dword_dest',
+]);
+const CONSTANT_ROLES = new Set<AddressRole>(['any', 'preset', 'preset32', 'word_source', 'dword_source']);
+/** D registerının tek başına kullanılamadığı roller */
+const NON_REGISTER_ROLES = new Set<AddressRole>([
+  'bit_contact',
+  'bit_coil',
+  'timer',
+  'counter',
+  'counter16',
+  'counter32',
+]);
+/** Çift / dörtlü register kullanan roller ve kapladıkları register sayısı */
+const REGISTER_SPAN: Partial<Record<AddressRole, number>> = {
+  float_source: 2,
+  preset32: 2,
+  dword_source: 2,
+  dword_dest: 2,
+  dword_reg: 2,
+  qword_reg: 4,
+};
+
+/** C200–C254: DCNT ile kullanılan 32 bit yukarı/aşağı sayıcılar */
+export function isWideCounter(address: string): boolean {
+  const m = /^C(\d+)$/.exec(address.trim().toUpperCase());
+  return m !== null && Number.parseInt(m[1], 10) >= FIRST_WIDE_COUNTER;
+}
+
 /**
  * Converts a decimal index (0..15) into Delta octal notation string ('0'..'7', '10'..'17').
  */
@@ -91,11 +137,13 @@ export function offsetDeviceAddress(address: string, offset: number): string | n
 
 /**
  * Validates a ZRST S1 S2 zone reset pair (same writable prefix Y/M/S/T/C/D and S1 <= S2).
+ * `allowMixedCounters` is only for loading older saved projects; the compiler still reports the range.
  */
 export function validateZrstRange(
   startInput: string,
   endInput: string,
-  modelId: PlcModelId = 'DVP-SX2'
+  modelId: PlcModelId = 'DVP-SX2',
+  allowMixedCounters = false
 ): { valid: boolean; startNorm?: string; endNorm?: string; error?: string } {
   const resStart = validateAddress(startInput, 'rst_target', modelId);
   if (!resStart.valid || !resStart.parsed) {
@@ -109,6 +157,16 @@ export function validateZrstRange(
     return {
       valid: false,
       error: `ZRST başlangıç (${resStart.parsed.normalized}) ve bitiş (${resEnd.parsed.normalized}) aygıt tipleri aynı olmalıdır.`,
+    };
+  }
+  if (
+    !allowMixedCounters &&
+    resStart.parsed.prefix === 'C' &&
+    isWideCounter(resStart.parsed.normalized) !== isWideCounter(resEnd.parsed.normalized)
+  ) {
+    return {
+      valid: false,
+      error: 'ZRST aralığında 16 bit (C0 – C199) ve 32 bit (C200 – C254) sayıcılar birlikte kullanılamaz.',
     };
   }
   if (resStart.parsed.numericValue > resEnd.parsed.numericValue) {
@@ -162,13 +220,15 @@ export function validateAddress(
 
   // Handle F 32-bit IEEE-754 floating-point constants (e.g. F10.000, F-2.5)
   if (typedPrefix === 'F') {
-    if (!/^-?\d+(\.\d+)?$/.test(rest)) {
+    // Kitaptaki yazım: F10,000 (ondalık virgül) = F10.000
+    const floatText = rest.replace(',', '.');
+    if (!/^-?\d+(\.\d+)?$/.test(floatText)) {
       return {
         valid: false,
         error: 'F kayan noktalı sabiti geçerli bir ondalık sayı olmalıdır (örn. F10.000 veya F-2.5).',
       };
     }
-    const floatValue = Number.parseFloat(rest);
+    const floatValue = Number.parseFloat(floatText);
     if (!Number.isFinite(floatValue)) {
       return {
         valid: false,
@@ -186,9 +246,9 @@ export function validateAddress(
       ioZone: 'constant',
       parsed: {
         raw: input,
-        normalized: `F${rest}`,
+        normalized: `F${floatText}`,
         prefix: 'F',
-        numericText: rest,
+        numericText: floatText,
         numericValue: floatValue,
         isOctal: false,
         isSpecialRelay: false,
@@ -205,6 +265,15 @@ export function validateAddress(
       };
     }
     const value = Number.parseInt(rest, 10);
+    if (!CONSTANT_ROLES.has(role)) {
+      return {
+        valid: false,
+        error:
+          role === 'float_source'
+            ? `32-bit kayan nokta komutlarında K sabiti yerine F sabiti (örn. F10.000) veya D register çifti kullanın.`
+            : `K sabiti (${trimmed}) bu alan için kullanılamaz.`,
+      };
+    }
     if (role === 'preset') {
       if (value < 0 || value > 32767) {
         return {
@@ -212,28 +281,17 @@ export function validateAddress(
           error: 'Zamanlayıcı / Sayıcı K sabiti 0 ile 32767 arasında olmalıdır.',
         };
       }
+    } else if (role === 'preset32' || role === 'dword_source') {
+      if (value < INT32_MIN || value > INT32_MAX) {
+        return {
+          valid: false,
+          error: `32-bit K sabiti ${INT32_MIN} ile ${INT32_MAX} arasında olmalıdır.`,
+        };
+      }
     } else if (value < -32768 || value > 32767) {
       return {
         valid: false,
         error: '16-bit K sabiti -32768 ile 32767 arasında olmalıdır.',
-      };
-    }
-
-    if (
-      role === 'bit_contact' ||
-      role === 'bit_coil' ||
-      role === 'rst_target' ||
-      role === 'timer' ||
-      role === 'counter' ||
-      role === 'word_dest' ||
-      role === 'float_source'
-    ) {
-      return {
-        valid: false,
-        error:
-          role === 'float_source'
-            ? `32-bit kayan nokta komutlarında K sabiti yerine F sabiti (örn. F10.000) veya D register çifti kullanın.`
-            : `K sabiti (${trimmed}) bu alan için kullanılamaz.`,
       };
     }
 
@@ -288,14 +346,7 @@ export function validateAddress(
         error: `Fiziksel giriş (${normalized}) bobin (OUT/SET/RST) olarak sürülemez.`,
       };
     }
-    if (
-      role === 'timer' ||
-      role === 'counter' ||
-      role === 'preset' ||
-      role === 'word_source' ||
-      role === 'word_dest' ||
-      role === 'float_source'
-    ) {
+    if (!BIT_DEVICE_ROLES.has(role)) {
       return {
         valid: false,
         error: `${normalized} bu komut parametresi için uygun değildir.`,
@@ -336,7 +387,7 @@ export function validateAddress(
     if (!inStandardRange && !special) {
       return {
         valid: false,
-        error: `Yardımcı röle adresi ${spec.label} için M${spec.relayRange.min} – M${spec.relayRange.max} aralığında veya özel röle (M1000–M1022, M1067–M1068) olmalıdır.`,
+        error: `Yardımcı röle adresi ${spec.label} için M${spec.relayRange.min} – M${spec.relayRange.max} aralığında veya özel röle (ör. M1000–M1022, M1067, M1068) olmalıdır.`,
       };
     }
 
@@ -347,14 +398,7 @@ export function validateAddress(
       };
     }
 
-    if (
-      role === 'timer' ||
-      role === 'counter' ||
-      role === 'preset' ||
-      role === 'word_source' ||
-      role === 'word_dest' ||
-      role === 'float_source'
-    ) {
+    if (!BIT_DEVICE_ROLES.has(role)) {
       return {
         valid: false,
         error: `${normalized} bu parametre alanı için uygun değildir.`,
@@ -384,14 +428,7 @@ export function validateAddress(
       };
     }
     const normalized = `S${decValue}`;
-    if (
-      role === 'timer' ||
-      role === 'counter' ||
-      role === 'preset' ||
-      role === 'word_source' ||
-      role === 'word_dest' ||
-      role === 'float_source'
-    ) {
+    if (!BIT_DEVICE_ROLES.has(role)) {
       return {
         valid: false,
         error: `${normalized} adım rölesidir (bit); bu parametre alanı için uygun değildir.`,
@@ -420,13 +457,7 @@ export function validateAddress(
       };
     }
     const normalized = `T${decValue}`;
-    if (
-      role === 'bit_coil' ||
-      role === 'counter' ||
-      role === 'preset' ||
-      role === 'word_dest' ||
-      role === 'float_source'
-    ) {
+    if (!TIMER_ROLES.has(role)) {
       return {
         valid: false,
         error: `${normalized} bu alan için kullanılamaz.`,
@@ -455,16 +486,29 @@ export function validateAddress(
       };
     }
     const normalized = `C${decValue}`;
-    if (
-      role === 'bit_coil' ||
-      role === 'timer' ||
-      role === 'preset' ||
-      role === 'word_dest' ||
-      role === 'float_source'
-    ) {
+    if (!COUNTER_ROLES.has(role)) {
       return {
         valid: false,
         error: `${normalized} bu alan için kullanılamaz.`,
+      };
+    }
+    const wide = decValue >= FIRST_WIDE_COUNTER;
+    if (wide && (role === 'counter16' || role === 'word_source' || role === 'word_dest_tc')) {
+      return {
+        valid: false,
+        error:
+          role === 'counter16'
+            ? `${normalized} 32 bit sayıcıdır; CNT yerine DCNT komutunu kullanın (CNT: C0 – C199).`
+            : `${normalized} 32 bit sayıcıdır (C200 – C254); 16 bit komutlarda kullanılamaz. 32 bit komut (DADD, DSUB, DINC…) kullanın.`,
+      };
+    }
+    if (!wide && (role === 'counter32' || role === 'dword_source' || role === 'dword_dest')) {
+      return {
+        valid: false,
+        error:
+          role === 'counter32'
+            ? `${normalized} 16 bit sayıcıdır; DCNT yerine CNT komutunu kullanın (DCNT: C200 – C254).`
+            : `${normalized} 16 bit sayıcıdır; 32 bit komutlarda D register çifti veya C200 – C254 kullanın.`,
       };
     }
     return {
@@ -490,10 +534,17 @@ export function validateAddress(
     };
   }
   const normalized = `D${decValue}`;
-  if (role === 'bit_contact' || role === 'bit_coil' || role === 'timer' || role === 'counter') {
+  if (NON_REGISTER_ROLES.has(role)) {
     return {
       valid: false,
       error: `${normalized} veri registerıdır; bit kontağı/bobini yerine karşılaştırma (LD=..LD<>) veya MOV ile kullanılmalıdır.`,
+    };
+  }
+  const span = REGISTER_SPAN[role] ?? 1;
+  if (decValue + span - 1 > spec.registerRange.max) {
+    return {
+      valid: false,
+      error: `${normalized} bu komutta ${span} ardışık register kullanır (${normalized} – D${decValue + span - 1}); D${spec.registerRange.max} sınırını aşıyor.`,
     };
   }
 
@@ -510,4 +561,15 @@ export function validateAddress(
       isSpecialRelay: false,
     },
   };
+}
+
+/**
+ * Komut satırını parçalara ayırır; operandlar boşluk veya virgülle ayrılabilir.
+ * Kitaptaki ondalık virgüllü yazım (F10,000) tek operand olarak korunur.
+ */
+export function splitCommandTokens(text: string): string[] {
+  return text
+    .replace(/(\bF-?\d+),(?=\d)/gi, '$1.')
+    .split(/[\s,]+/)
+    .filter(Boolean);
 }

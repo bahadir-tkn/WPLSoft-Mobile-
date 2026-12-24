@@ -11,6 +11,7 @@ interface StatusBarProps {
   warningCount: number;
   isOnline: boolean;
   isRunning: boolean;
+  isPaused: boolean;
   scanCount: number;
   scanTimeMs: number;
   storageError?: string | null;
@@ -32,6 +33,7 @@ export const StatusBar: React.FC<StatusBarProps> = ({
   warningCount,
   isOnline,
   isRunning,
+  isPaused,
   scanCount,
   scanTimeMs,
   storageError,
@@ -47,10 +49,10 @@ export const StatusBar: React.FC<StatusBarProps> = ({
           <>
             <span
               className={`font-mono font-semibold ${
-                isRunning ? 'text-[#007A33]' : 'text-[#B91C1C]'
+                isRunning ? 'text-[#007A33]' : isPaused ? 'text-[#0B4EA2]' : 'text-[#B91C1C]'
               }`}
             >
-              {isRunning ? 'RUN' : 'STOP'}
+              {isRunning ? 'RUN' : isPaused ? 'TEK ADIM' : 'STOP'}
             </span>
             <span className="text-[#94A3B8]" aria-hidden="true">
               ·

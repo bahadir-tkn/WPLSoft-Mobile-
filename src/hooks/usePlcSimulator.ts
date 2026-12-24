@@ -11,13 +11,22 @@ import {
 } from '../core/plcModels';
 import {
   createInitialSimState,
+  enterStopState,
   executeScanCycle,
   getTimerTimeBaseMs,
-  writeRtcRegistersFromEpoch,
+  runScans,
+  setRtcEpoch,
+  stoppedContactStates,
+  writeDoubleWord,
 } from '../core/scanner';
+import { isWideCounter } from '../core/addressing';
 
 const SCAN_INTERVAL_MS = 20;
 const MAX_DELTA_MS = 250;
+/** Bir ekran adımında taramalara ayrılan en uzun süre (telefonda arayüz akıcı kalsın) */
+const SCAN_BUDGET_MS = 12;
+/** WPLSoft "RTC Sıfırla": 01.01.2000 00:00:00 */
+const RTC_RESET_EPOCH = new Date(2000, 0, 1).getTime();
 
 function createDefaultInputModes(): Record<string, InputSwitchMode> {
   const modes: Record<string, InputSwitchMode> = {};
@@ -39,6 +48,8 @@ export function usePlcSimulator(
   );
   const [speedMultiplier, setSpeedMultiplierState] = useState<SimSpeedMultiplier>(1);
   const [isMonitorOpen, setIsMonitorOpen] = useState(false);
+  // STOP: program çalışmaz, çıkışlar kapalı. Duraklatma (Tek Adım): son taramanın değerleri korunur.
+  const isPaused = !simState.running && simState.scanCount > 0;
 
   const programRef = useRef(program);
   const speedRef = useRef<SimSpeedMultiplier>(1);
@@ -87,11 +98,12 @@ export function usePlcSimulator(
 
         setSimState((prev) => {
           if (!prev.running) return prev;
-          return executeScanCycle(
+          return runScans(
             programRef.current,
             prev,
             safeDelta,
-            speedRef.current
+            speedRef.current,
+            SCAN_BUDGET_MS
           );
         });
       }, SCAN_INTERVAL_MS);
@@ -176,8 +188,10 @@ export function usePlcSimulator(
         setSimState((prev) => ({ ...prev, running: true }));
         onNotify('PLC RUN moduna alındı (20ms tarama döngüsü aktif).');
       } else {
-        setSimState((prev) => ({ ...prev, running: false }));
-        onNotify('PLC STOP moduna alındı. Değerleri inceleyebilir veya Tek Adım atabilirsiniz.');
+        setSimState((prev) => enterStopState(prev, programRef.current));
+        onNotify(
+          'PLC STOP moduna alındı: çıkışlar kapandı, kalıcı olmayan bellek silindi. Değerleri dondurup incelemek için Tek Adım kullanın.'
+        );
       }
     },
     [isOnline, onNotify]
@@ -197,13 +211,22 @@ export function usePlcSimulator(
 
   const resetMemory = useCallback(() => {
     if (!isOnline) return;
-    setSimState(createInitialSimState());
+    setSimState(enterStopState(createInitialSimState(), programRef.current));
     onNotify('PLC belleği sıfırlandı (STOP). M1002 ilk tarama palsi yeniden hazır.');
   }, [isOnline, onNotify]);
 
+  /** Aygıt değerini değiştirir; STOP konumunda kontakların yeşil/gri durumu da yenilenir. */
+  const updateDevices = useCallback((change: (state: SimState) => SimState) => {
+    setSimState((prev) => {
+      const next = change(prev);
+      if (next === prev || next.running || next.scanCount > 0) return next;
+      return { ...next, conductingCells: stoppedContactStates(programRef.current, next) };
+    });
+  }, []);
+
   const setInputBit = useCallback((address: string, value: boolean) => {
     const norm = address.trim().toUpperCase();
-    setSimState((prev) => {
+    updateDevices((prev) => {
       if (prev.inputs[norm] === value) return prev;
       return {
         ...prev,
@@ -213,25 +236,25 @@ export function usePlcSimulator(
         },
       };
     });
-  }, []);
+  }, [updateDevices]);
 
   const toggleInputBit = useCallback((address: string) => {
     const norm = address.trim().toUpperCase();
-    setSimState((prev) => ({
+    updateDevices((prev) => ({
       ...prev,
       inputs: {
         ...prev.inputs,
         [norm]: !prev.inputs[norm],
       },
     }));
-  }, []);
+  }, [updateDevices]);
 
   const setInputMode = useCallback((address: string, mode: InputSwitchMode) => {
     const norm = address.trim().toUpperCase();
     setInputModes((prev) => ({ ...prev, [norm]: mode }));
     if (mode === 'momentary') {
       // Ensure momentary push button starts released (OFF)
-      setSimState((prev) => ({
+      updateDevices((prev) => ({
         ...prev,
         inputs: {
           ...prev.inputs,
@@ -239,35 +262,35 @@ export function usePlcSimulator(
         },
       }));
     }
-  }, []);
+  }, [updateDevices]);
 
   const setRelayBit = useCallback((address: string, value: boolean) => {
     const norm = address.trim().toUpperCase();
     if (SPECIAL_RELAYS[norm]?.readOnly) return;
-    setSimState((prev) => ({
+    updateDevices((prev) => ({
       ...prev,
       relays: {
         ...prev.relays,
         [norm]: value,
       },
     }));
-  }, []);
+  }, [updateDevices]);
 
   const toggleRelayBit = useCallback((address: string) => {
     const norm = address.trim().toUpperCase();
     if (SPECIAL_RELAYS[norm]?.readOnly) return;
-    setSimState((prev) => ({
+    updateDevices((prev) => ({
       ...prev,
       relays: {
         ...prev.relays,
         [norm]: !prev.relays[norm],
       },
     }));
-  }, []);
+  }, [updateDevices]);
 
   /**
-   * Triggers a clean 0 -> 1 -> 0 momentary rising-edge pulse on X or M bit.
-   * Works reliably in both RUN mode (120ms pulse width) and STOP mode (immediate 2-scan edge).
+   * X / M / S bitine 0 → 1 → 0 tetik verir. RUN'da 120 ms ON kalır, duraklatmada iki taramalık
+   * kenar yürütülür; STOP'ta program çalışmadığı için yalnızca bit değişir.
    */
   const pulseBit = useCallback(
     (address: string) => {
@@ -277,143 +300,136 @@ export function usePlcSimulator(
       if (prefix === 'M' && SPECIAL_RELAYS[norm]?.readOnly) return;
 
       const existingTimer = pulseTimersRef.current.get(norm);
-      if (existingTimer !== undefined) {
-        window.clearTimeout(existingTimer);
-        pulseTimersRef.current.delete(norm);
-      }
+      if (existingTimer !== undefined) window.clearTimeout(existingTimer);
 
-      setSimState((prev) => {
-        const setTarget = (s: SimState, val: boolean): SimState =>
-          prefix === 'X'
-            ? { ...s, inputs: { ...s.inputs, [norm]: val } }
-            : { ...s, relays: { ...s.relays, [norm]: val } };
+      const setTarget = (s: SimState, val: boolean): SimState =>
+        prefix === 'X'
+          ? { ...s, inputs: { ...s.inputs, [norm]: val } }
+          : { ...s, relays: { ...s.relays, [norm]: val } };
 
-        if (!prev.running) {
-          // Deterministic rising-edge pulse while PLC is in STOP mode
-          const afterOn = executeScanCycle(
-            programRef.current,
-            setTarget(prev, true),
-            SCAN_INTERVAL_MS,
-            speedRef.current
-          );
-          return executeScanCycle(
-            programRef.current,
-            setTarget(afterOn, false),
-            0,
-            speedRef.current
-          );
+      updateDevices((prev) => {
+        const turnedOn = setTarget(prev, true);
+        if (!prev.running && prev.scanCount === 0) return turnedOn;
+        if (prev.running) {
+          // Kenar ilk karede görülsün diye bit ON iken hemen bir tarama yürütülür.
+          return executeScanCycle(programRef.current, turnedOn, 0, speedRef.current);
         }
-
-        // In RUN mode: immediately execute 1 scan with bit ON so edge fires on first frame, then auto-release
-        const immediateOn = executeScanCycle(
-          programRef.current,
-          setTarget(prev, true),
-          0,
-          speedRef.current
-        );
-        const tid = window.setTimeout(() => {
-          pulseTimersRef.current.delete(norm);
-          setSimState((cur) => setTarget(cur, false));
-        }, 120);
-        pulseTimersRef.current.set(norm, tid);
-        return immediateOn;
+        const afterOn = executeScanCycle(programRef.current, turnedOn, SCAN_INTERVAL_MS, speedRef.current);
+        return executeScanCycle(programRef.current, setTarget(afterOn, false), 0, speedRef.current);
       });
+      pulseTimersRef.current.set(
+        norm,
+        window.setTimeout(() => {
+          pulseTimersRef.current.delete(norm);
+          updateDevices((cur) => (cur.running || cur.scanCount === 0 ? setTarget(cur, false) : cur));
+        }, 120)
+      );
       onNotify(`${norm} için yükselen kenar palsi (anlık tetik) uygulandı.`);
     },
-    [onNotify]
+    [onNotify, updateDevices]
   );
 
-  const setRegisterValue = useCallback((address: string, value: number) => {
-    const norm = address.trim().toUpperCase();
-    const clamped = Math.max(-32768, Math.min(32767, Math.trunc(value)));
-    if (Number.isNaN(clamped)) return;
-    setSimState((prev) => ({
-      ...prev,
-      registers: {
-        ...prev.registers,
-        [norm]: clamped,
-      },
-    }));
-  }, []);
-
-  const setTimerValue = useCallback((address: string, value: number) => {
-    const norm = address.trim().toUpperCase();
-    if (!norm.startsWith('T')) return;
-    const clamped = Math.max(0, Math.min(32767, Math.trunc(value)));
-    if (Number.isNaN(clamped)) return;
-    const baseMs = getTimerTimeBaseMs(norm);
-    setSimState((prev) => {
-      const existing = prev.timers[norm];
-      const preset = existing?.presetValue ?? 0;
-      return {
+  /** D registerına 16 bit veya D, D+1 çiftine 32 bit değer yazar. */
+  const setRegisterValue = useCallback(
+    (address: string, value: number, bits: 16 | 32 = 16) => {
+      const norm = address.trim().toUpperCase();
+      if (!Number.isFinite(value)) return;
+      const limit = 2 ** (bits - 1);
+      const clamped = Math.max(-limit, Math.min(limit - 1, Math.trunc(value)));
+      updateDevices((prev) => ({
         ...prev,
-        timers: {
-          ...prev.timers,
-          [norm]: {
-            currentValue: clamped,
-            presetValue: preset,
-            accumulatedMs: clamped * baseMs,
-            coilEnergized: existing?.coilEnergized ?? false,
-            done: preset > 0 ? clamped >= preset : existing?.done ?? false,
-          },
-        },
-      };
-    });
-  }, []);
+        registers:
+          bits === 32
+            ? writeDoubleWord(prev.registers, norm, clamped)
+            : { ...prev.registers, [norm]: clamped },
+      }));
+    },
+    [updateDevices]
+  );
 
-  const setCounterValue = useCallback((address: string, value: number) => {
-    const norm = address.trim().toUpperCase();
-    if (!norm.startsWith('C')) return;
-    const clamped = Math.max(0, Math.min(32767, Math.trunc(value)));
-    if (Number.isNaN(clamped)) return;
-    setSimState((prev) => {
-      const existing = prev.counters[norm];
-      const preset = existing?.presetValue ?? 0;
-      return {
-        ...prev,
-        counters: {
-          ...prev.counters,
-          [norm]: {
-            currentValue: clamped,
-            presetValue: preset,
-            previousInput: existing?.previousInput ?? false,
-            done: preset > 0 ? clamped >= preset : existing?.done ?? false,
+  const setTimerValue = useCallback(
+    (address: string, value: number) => {
+      const norm = address.trim().toUpperCase();
+      if (!norm.startsWith('T') || !Number.isFinite(value)) return;
+      const clamped = Math.max(0, Math.min(32767, Math.trunc(value)));
+      updateDevices((prev) => {
+        const existing = prev.timers[norm];
+        const preset = existing?.presetValue ?? 0;
+        return {
+          ...prev,
+          timers: {
+            ...prev.timers,
+            [norm]: {
+              currentValue: clamped,
+              presetValue: preset,
+              accumulatedMs: clamped * getTimerTimeBaseMs(norm),
+              coilEnergized: existing?.coilEnergized ?? false,
+              done: preset > 0 ? clamped >= preset : (existing?.done ?? false),
+            },
           },
-        },
-      };
-    });
-  }, []);
+        };
+      });
+    },
+    [updateDevices]
+  );
+
+  const setCounterValue = useCallback(
+    (address: string, value: number) => {
+      const norm = address.trim().toUpperCase();
+      if (!norm.startsWith('C') || !Number.isFinite(value)) return;
+      const wide = isWideCounter(norm);
+      const clamped = wide
+        ? Math.max(-2147483648, Math.min(2147483647, Math.trunc(value)))
+        : Math.max(0, Math.min(32767, Math.trunc(value)));
+      updateDevices((prev) => {
+        const existing = prev.counters[norm];
+        const preset = existing?.presetValue ?? 0;
+        return {
+          ...prev,
+          counters: {
+            ...prev.counters,
+            [norm]: {
+              currentValue: clamped,
+              presetValue: preset,
+              previousInput: existing?.previousInput ?? false,
+              done: existing && (wide || preset > 0) ? clamped >= preset : (existing?.done ?? false),
+            },
+          },
+        };
+      });
+    },
+    [updateDevices]
+  );
 
   const syncRtcNow = useCallback(() => {
-    const nowEpoch = Date.now();
-    setSimState((prev) => {
-      const nextRegisters = { ...prev.registers };
-      writeRtcRegistersFromEpoch(nextRegisters, nowEpoch);
-      return {
-        ...prev,
-        rtcEpochMs: nowEpoch,
-        registers: nextRegisters,
-      };
-    });
+    updateDevices((prev) => setRtcEpoch(prev, Date.now()));
     onNotify('SX2 RTC saati (D1313–D1319) sistem saatine eşitlendi.');
-  }, [onNotify]);
+  }, [onNotify, updateDevices]);
 
-  const shiftRtcSeconds = useCallback((deltaSeconds: number) => {
-    setSimState((prev) => {
-      const nextEpoch = prev.rtcEpochMs + deltaSeconds * 1000;
-      const nextRegisters = { ...prev.registers };
-      writeRtcRegistersFromEpoch(nextRegisters, nextEpoch);
-      return {
-        ...prev,
-        rtcEpochMs: nextEpoch,
-        registers: nextRegisters,
-      };
-    });
-  }, []);
+  const shiftRtcSeconds = useCallback(
+    (deltaSeconds: number) => {
+      updateDevices((prev) => setRtcEpoch(prev, prev.rtcEpochMs + deltaSeconds * 1000));
+    },
+    [updateDevices]
+  );
+
+  /** RTC'yi elle girilen tarih ve saate ayarlar; değer verilmezse fabrika başlangıcına döndürür. */
+  const setRtcTime = useCallback(
+    (epochMs?: number) => {
+      updateDevices((prev) => setRtcEpoch(prev, epochMs ?? RTC_RESET_EPOCH));
+      onNotify(
+        epochMs === undefined
+          ? 'SX2 RTC saati sıfırlandı (01.01.2000 00:00:00).'
+          : 'SX2 RTC saati girilen tarih ve saate ayarlandı.'
+      );
+    },
+    [onNotify, updateDevices]
+  );
 
   return {
     isOnline,
     simState,
+    isPaused,
     inputModes,
     speedMultiplier,
     setSpeedMultiplier,
@@ -435,5 +451,6 @@ export function usePlcSimulator(
     setCounterValue,
     syncRtcNow,
     shiftRtcSeconds,
+    setRtcTime,
   };
 }

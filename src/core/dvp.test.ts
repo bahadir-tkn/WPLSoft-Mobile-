@@ -4,7 +4,7 @@ import { buildDvpFile, encodeCp1254, encodeInstruction, encodeProgramWords } fro
 import { compileLadderToIl } from './ilCompiler';
 import { parseIlToLadder } from './ilParser';
 import { INDUSTRIAL_TEMPLATES } from './templates';
-import { BOOK } from './fixtures/bookExamples';
+import { BOOK, BOOK_FIGURES } from './fixtures/bookExamples';
 import { WPLSOFT_DENEY6, WPLSOFT_SAMPLES } from './fixtures/wplsoftSamples';
 import { getTemplateById } from './templates';
 
@@ -27,7 +27,7 @@ test('.dvp: every instruction encodes exactly like WPLSoft 2.52 saved it (real s
 test('.dvp: step addresses shown in the app equal the WPLSoft step layout for templates and book examples', () => {
   const programs = [
     ...INDUSTRIAL_TEMPLATES.map((t) => ({ name: t.id, program: t.buildProgram(t.requiredModel ?? 'DVP-SX2') })),
-    ...Object.entries(BOOK).map(([name, il]) => ({ name, program: parseIlToLadder(il, 'DVP-SX2').program! })),
+    ...Object.entries({ ...BOOK, ...BOOK_FIGURES }).map(([name, il]) => ({ name, program: parseIlToLadder(il, 'DVP-SX2').program! })),
   ];
   let checked = 0;
   for (const { name, program } of programs) {
@@ -42,7 +42,7 @@ test('.dvp: step addresses shown in the app equal the WPLSoft step layout for te
       if (next) assert.equal(next.stepAddress - inst.stepAddress, len, `${name}: ${inst.opcode} ${inst.operands.join(' ')}`);
     }
   }
-  assert.ok(checked >= 15, `only ${checked} programs were encodable`);
+  assert.ok(checked >= 45, `only ${checked} programs were encodable`);
 });
 
 test('.dvp: file layout, encryption, checksum and Turkish comments', () => {

@@ -53,6 +53,13 @@ const RL_CONTACT_LABELS = [
   ['NO6', 'C6', 'NC6', 'NO7', 'C7', 'NC7', 'NA', 'NA', 'NA'],
 ];
 const AD_LABELS = ['V0+', 'I0+', 'VI0-', 'V1+', 'I1+', 'VI1-', 'V2+', 'I2+', 'VI2-'];
+/** Panelde dördüncü analog giriş, D/A çıkışlarıyla aynı alt bloktadır. */
+const AD3_LABELS = ['V3+', 'I3+', 'VI3-', 'FE', 'VO0', 'IO0', 'VO1', 'IO1', 'AG'];
+const AD_PITCH = 14;
+const AD3_Y0 = 656;
+const PANEL_HEIGHT = 640;
+/** AD3 kullanılınca alt blok da çizilir ve şema uzar. */
+const PANEL_HEIGHT_AD3 = 810;
 /** LM35 sensörü (föy Deney 8 Şekil 8.14): bacak 1 = +Vs, 2 = Vout, 3 = GND. Kanal başına bir sembol. */
 const LM35_LEG_PITCH = 22;
 const LM35_LEG_LEN = 44;
@@ -77,11 +84,18 @@ function buildPins(): Record<string, Pin> {
     pins[`rl-${l}`] = { x: RL_X0 + i * RL_PITCH, y: RL_Y };
   });
   AD_LABELS.forEach((l, i) => {
-    pins[`ad-${l}`] = { x: AD_X, y: AD_Y0 + i * 14 };
+    pins[`ad-${l}`] = { x: AD_X, y: AD_Y0 + i * AD_PITCH };
+  });
+  AD3_LABELS.forEach((l, i) => {
+    pins[`ad-${l}`] = { x: AD_X, y: AD3_Y0 + i * AD_PITCH };
   });
   for (let ch = 0; ch < 4; ch += 1) {
-    pins[`src-plus-${ch}`] = { x: 150, y: 470 + ch * 30 };
-    pins[`src-minus-${ch}`] = { x: 150, y: 482 + ch * 30 };
+    const top = pins[`ad-V${ch}+`].y;
+    pins[`src-plus-${ch}`] = { x: 150, y: top + 3 };
+    pins[`src-minus-${ch}`] = { x: 150, y: top + 24 };
+    // Akım girişinde V+ ile I+ arasındaki kısa köprü kablosu
+    pins[`adbridge-V${ch}+`] = pins[`ad-V${ch}+`];
+    pins[`adbridge-I${ch}+`] = pins[`ad-I${ch}+`];
     const o = lm35Origin(ch);
     pins[`lm35-vs-${ch}`] = { x: o.x, y: o.y };
     pins[`lm35-vout-${ch}`] = { x: o.x, y: o.y + LM35_LEG_PITCH };
@@ -133,6 +147,43 @@ const HBlock: React.FC<{ x0: number; y: number; n: number; pitch?: number; faded
   </g>
 );
 
+/** Panelin sol kenarındaki dikey analog klemens bloğu */
+const AnalogBlock: React.FC<{ y0: number; labels: string[]; title: string; isActive: (label: string) => boolean }> = ({
+  y0,
+  labels,
+  title,
+  isActive,
+}) => (
+  <g>
+    <rect
+      x={AD_X - 12}
+      y={y0 - 12}
+      width="24"
+      height={(labels.length - 1) * AD_PITCH + 24}
+      rx="3"
+      fill="#22C55E"
+      stroke="#15803D"
+    />
+    {labels.map((l, i) => (
+      <g key={l}>
+        <Hole x={AD_X} y={y0 + i * AD_PITCH} active={isActive(l)} />
+        <text x={AD_X - 16} y={y0 + i * AD_PITCH + 3} textAnchor="end" fontSize="7.5" fill="#0F172A">
+          {l}
+        </text>
+      </g>
+    ))}
+    <text
+      x={AD_X - 12}
+      y={y0 + (labels.length - 1) * AD_PITCH + 26}
+      fontSize="9"
+      fontWeight="700"
+      fill="#0F172A"
+    >
+      {title}
+    </text>
+  </g>
+);
+
 export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, program, onClose }) => {
   const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
   const [hoveredId, setHoveredId] = useState<string | null>(null);
@@ -177,16 +228,21 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, 
     badgeByPin.set(c.fromPinId, c);
     badgeByPin.set(c.toPinId, c);
   }
+  const isAnalogPinUsed = (label: string) => badgeByPin.has(`ad-${label}`) || badgeByPin.has(`adbridge-${label}`);
+  const usesAd3 = plan.usedAnalogChannels.some((d) => d.onboard && d.index === 3);
+  const panelHeight = usesAd3 ? PANEL_HEIGHT_AD3 : PANEL_HEIGHT;
   const usedIdx = (prefix: string, labels: string[], key = (l: string) => l) =>
     new Set(labels.map((l, i) => (badgeByPin.has(`${prefix}${key(l)}`) ? i : -1)).filter((i) => i >= 0));
 
-  const badgeOffset = (pinId: string): Pin => {
+  const badgeOffset = (pinId: string, conn: WiringConnection): Pin => {
     if (pinId.startsWith('v24-') || pinId.startsWith('gnd-')) return { x: 0, y: -24 };
     if (pinId.startsWith('plcin-')) return { x: 0, y: 25 };
     if (pinId.startsWith('plcout-')) return { x: 0, y: -25 };
     if (pinId.startsWith('sw-')) return { x: -62, y: 0 };
     if (pinId.startsWith('rl-')) return { x: 0, y: -24 };
-    if (pinId.startsWith('ad-')) return { x: 26, y: 0 };
+    // A/D klemensleri sık aralıklı: numaralar üst üste binmesin diye −, + ve köprü ayrı sütunlardadır.
+    if (pinId.startsWith('adbridge-')) return { x: 67, y: 0 };
+    if (pinId.startsWith('ad-')) return { x: conn.fromPinId.startsWith('src-minus-') ? 46 : 26, y: 0 };
     if (pinId.startsWith('lm35-gndb-')) return { x: 0, y: 17 };
     return { x: -16, y: 0 };
   };
@@ -291,14 +347,14 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, 
               <p className="sm:hidden text-[11px] text-[#475569] mb-1.5">Paneli görmek için şemayı yana kaydırın.</p>
               <div data-testid="wiring-svg-scroll-x" className="w-full wpl-scrollbar-x">
                 <svg
-                  viewBox="0 0 1000 640"
+                  viewBox={`0 0 1000 ${panelHeight}`}
                   role="img"
                   aria-label="BETİ Delta PLC eğitim seti paneli ve takılacak kablolar"
                   data-testid="beti-wiring-svg"
                   className="w-full min-w-[720px] h-auto select-none block"
                   fontFamily="Arial, Helvetica, sans-serif"
                 >
-                  <rect x="2" y="2" width="996" height="636" rx="10" fill="#FAFAFA" stroke="#CBD5E1" strokeWidth="1.5" />
+                  <rect x="2" y="2" width="996" height={panelHeight - 4} rx="10" fill="#FAFAFA" stroke="#CBD5E1" strokeWidth="1.5" />
 
                   {/* SİNYALİZASYON DEVRESİ (bilgi) */}
                   <g opacity="0.55">
@@ -373,21 +429,9 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, 
                   </g>
 
                   {/* A/D (yalnız analog kullanılınca) */}
-                  {plan.needsAnalogWiring && (
-                    <g>
-                      <rect x={AD_X - 12} y={AD_Y0 - 12} width="24" height={8 * 14 + 24} rx="3" fill="#22C55E" stroke="#15803D" />
-                      {AD_LABELS.map((l, i) => (
-                        <g key={l}>
-                          <Hole x={AD_X} y={AD_Y0 + i * 14} active={badgeByPin.has(`ad-${l}`)} />
-                          <text x={AD_X - 16} y={AD_Y0 + i * 14 + 3} textAnchor="end" fontSize="7.5" fill="#0F172A">
-                            {l}
-                          </text>
-                        </g>
-                      ))}
-                      <text x={AD_X} y={AD_Y0 + 8 * 14 + 26} textAnchor="middle" fontSize="9" fontWeight="700" fill="#0F172A">
-                        A/D
-                      </text>
-                    </g>
+                  {plan.needsAnalogWiring && <AnalogBlock y0={AD_Y0} labels={AD_LABELS} title="A/D" isActive={isAnalogPinUsed} />}
+                  {usesAd3 && (
+                    <AnalogBlock y0={AD3_Y0} labels={AD3_LABELS} title="A/D (V3+, I3+, VI3-) · D/A" isActive={isAnalogPinUsed} />
                   )}
 
                   {/* PLC GİRİŞLER / ÇIKIŞLAR */}
@@ -604,7 +648,7 @@ export const WiringDiagramModal: React.FC<WiringDiagramModalProps> = ({ isOpen, 
                     [c.fromPinId, c.toPinId].map((pid) => {
                       const p = PINS[pid];
                       if (!p) return null;
-                      const off = badgeOffset(pid);
+                      const off = badgeOffset(pid, c);
                       const isChecked = Boolean(checkedIds[c.id]);
                       const isShown = shownConn?.id === c.id;
                       const stroke = WIRE_STYLES[c.color].stroke;
